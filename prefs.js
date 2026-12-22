@@ -165,6 +165,31 @@ export default class StageArcPreferences extends ExtensionPreferences {
         switchGroup.add(this._switchRow(settings, 'click-desktop-to-reveal',
             '单击空白桌面收起舞台', '点击桌面空白区域将当前窗口组退回侧栏，再次单击空白桌面恢复'));
 
+        const desktopSidebarRow = new Adw.ComboRow({
+            title: '露出桌面时侧栏样式',
+            subtitle: '单击空白桌面收起窗口后，侧栏保持显示、向边缘半退让或滑走隐藏',
+            model: new Gtk.StringList({ strings: [
+                '保持显示 — 留在屏幕边缘方便随时切回',
+                '向边缘半退让 — 退回半截，鼠标移入丝滑滑出',
+                '滑走隐藏 — 整条滑出屏幕，碰边缘或再点桌面回来',
+            ]}),
+        });
+        const desktopSidebarValues = ['keep', 'peek', 'hide'];
+        const curDesktopMode = settings.get_string('desktop-reveal-sidebar-mode');
+        desktopSidebarRow.selected = Math.max(0, desktopSidebarValues.indexOf(curDesktopMode));
+        desktopSidebarRow.sensitive = settings.get_boolean('click-desktop-to-reveal');
+        desktopSidebarRow.connect('notify::selected', () =>
+            settings.set_string('desktop-reveal-sidebar-mode', desktopSidebarValues[desktopSidebarRow.selected])
+        );
+        const desktopRevealSigId = settings.connect('changed::click-desktop-to-reveal', () => {
+            desktopSidebarRow.sensitive = settings.get_boolean('click-desktop-to-reveal');
+        });
+        window.connect('close-request', () => {
+            try { settings.disconnect(desktopRevealSigId); } catch (_) {}
+            return false;
+        });
+        switchGroup.add(desktopSidebarRow);
+
         switchGroup.add(this._switchRow(settings, 'nudge-new-windows',
             '新开普通窗口自动避让侧栏', '首次打开未最大化窗口若压到侧栏，自动温和居中到右侧剩余区（不阻拦最大化）'));
 

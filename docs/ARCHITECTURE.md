@@ -66,13 +66,14 @@ stateDiagram-v2
 
 ## 4. 新增配置项（GSettings Schema）
 
-除继承上游基础配置外，在 `org.gnome.shell.extensions.nexstage` 中新增 5 个独立布尔开关（均默认 `true`，可在 `prefs.js`「行为」页单独开关）：
+除继承上游基础配置外，在 `org.gnome.shell.extensions.nexstage` 中新增 6 个行为配置项（可在 `prefs.js`「行为」页独立调整）：
 
 | Key | 作用 |
 | :--- | :--- |
 | `hide-active-group` | 侧栏仅显示后台分组（隐藏当前主舞台应用） |
 | `intercept-system-switch` | 系统切换智能分流（Dock / `Alt+Tab` / 新开应用 / `Super+E` 联动，手动最小化保留神灯） |
 | `click-desktop-to-reveal` | 单击空白桌面收起当前舞台，再次单击恢复（兼容 DING / Hanabi 与双击图标保护） |
+| `desktop-reveal-sidebar-mode` | 露出桌面时的侧栏样式：`keep`（保持显示）、`peek`（向边缘半退让，移入滑出）、`hide`（整条滑走隐藏，碰边缘临时呼出） |
 | `nudge-new-windows` | 新开非最大化普通窗若压到侧栏，首次出现时温和居中到右侧剩余区 |
 | `mru-ordering` | 按最近使用顺序将刚退出的组置顶到 Slot 0，其余卡片平滑下移 |
 

@@ -190,6 +190,8 @@ export default class StageArc extends Extension {
         this._stageParkedWins = new Set(); // windows parked in sidebar by Stage Manager (vs manual minimize)
         this._nudgedWins    = new WeakSet(); // windows already given one-time sidebar-avoidance nudge
         this._desktopRevealWins = null;    // Set<MetaWindow> parked by empty-desktop click
+        this._desktopSidebarReceded = false;
+        this._desktopSidebarHideDelayTo = null;
         this._desktopClickDown  = null;
         this._desktopClickSig   = null;
         this._desktopRestoreTo  = null;
@@ -272,8 +274,7 @@ export default class StageArc extends Extension {
                 !this._isSwitching && !this._externalSwitchGuard &&
                 !Main.overview.visible && !Main.overview.animationInProgress &&
                 focused && this._isStageManageableWindow(focused) && !focused.minimized) {
-                this._desktopRevealWins = null;
-                this._cancelDesktopRestore();
+                this._clearDesktopRevealState(true);
                 const ws = global.workspace_manager.get_active_workspace();
                 if (ws && focused.get_workspace?.() === ws) {
                     const targetGroup = this._getGroupForWindow(focused, ws);
@@ -322,8 +323,7 @@ export default class StageArc extends Extension {
         this._winCreatedSig = global.display.connect('window-created', (_d, win) => {
             // A newly launched manageable window (e.g. double-clicking a desktop icon) supersedes desktop-reveal restore
             if (win && !this._isDesktopWindow(win) && !win.skip_taskbar) {
-                this._desktopRevealWins = null;
-                this._cancelDesktopRestore();
+                this._clearDesktopRevealState(true);
             }
 
             if (win) {
@@ -432,6 +432,13 @@ export default class StageArc extends Extension {
                 this._refresh();
             } else if (key === 'merge-map') {
                 this._refresh();
+            } else if (key === 'desktop-reveal-sidebar-mode') {
+                try { this._desktopRevealSidebarMode = this._settings.get_string(key); } catch (_) { this._desktopRevealSidebarMode = 'keep'; }
+                if (this._isDesktopRevealActive()) {
+                    this._applyDesktopRevealSidebarState(0);
+                } else if (this._desktopSidebarReceded) {
+                    this._restorePanelFromPeek(true);
+                }
             } else if (KEYBINDINGS.includes(key)) {
                 this._teardownKeybindings();
                 this._setupKeybindings();
@@ -678,6 +685,7 @@ export default class StageArc extends Extension {
         try { this._hideActiveGroup = s.get_boolean('hide-active-group'); } catch (_) { this._hideActiveGroup = true; }
         try { this._interceptSystemSwitch = s.get_boolean('intercept-system-switch'); } catch (_) { this._interceptSystemSwitch = true; }
         try { this._clickDesktopToReveal = s.get_boolean('click-desktop-to-reveal'); } catch (_) { this._clickDesktopToReveal = true; }
+        try { this._desktopRevealSidebarMode = s.get_string('desktop-reveal-sidebar-mode'); } catch (_) { this._desktopRevealSidebarMode = 'keep'; }
         try { this._nudgeNewWindows = s.get_boolean('nudge-new-windows'); } catch (_) { this._nudgeNewWindows = true; }
         try { this._mruOrdering = s.get_boolean('mru-ordering'); } catch (_) { this._mruOrdering = true; }
         try { this._animSpeed = s.get_int('animation-speed') / 100; } catch (_) { this._animSpeed = 1.0; }
@@ -934,7 +942,13 @@ export default class StageArc extends Extension {
 
         this._setupReserveSpace();
 
-        this._panel.connect('enter-event', () => { if (!this._dragging) this._cancelHide(); });
+        this._panel.connect('enter-event', () => {
+            if (this._dragging) return;
+            this._cancelHide();
+            this._cancelDesktopSidebarDelay();
+            if (this._desktopSidebarReceded)
+                this._restorePanelFromPeek(true);
+        });
         this._panel.connect('leave-event', () => { if (this._isVisible && !this._dragging) this._startHide(); });
 
         this._panel.connect('scroll-event', (_a, event) => {
@@ -1139,8 +1153,7 @@ export default class StageArc extends Extension {
                     if (this._isPointOnEmptyDesktop(px, py)) {
                         if (this._desktopRestoreTo) {
                             // Second click within grace window → user is double-clicking a desktop icon
-                            this._cancelDesktopRestore();
-                            this._desktopRevealWins = null;
+                            this._clearDesktopRevealState(true);
                             this._desktopPollPress = null;
                         } else {
                             this._desktopPollPress = { x: px, y: py, time: GLib.get_monotonic_time() };
@@ -1387,8 +1400,7 @@ export default class StageArc extends Extension {
 
         const targetGroup = this._getGroupForWindow(win, ws);
         const srcRect = this._getFallbackSidebarRect();
-        this._desktopRevealWins = null;
-        this._cancelDesktopRestore();
+        this._clearDesktopRevealState(true);
         this._stageParkedWins.delete(win);
         this._suppressedUnminimize.set(win, { rect: srcRect, startTilt: 1.0 });
         win.unminimize();
@@ -1454,8 +1466,7 @@ export default class StageArc extends Extension {
         // Cancel tooltip & desktop-reveal state
         if (this._tooltipTimer) { GLib.source_remove(this._tooltipTimer); this._tooltipTimer = null; }
         this._hideTooltip(true);
-        this._desktopRevealWins = null;
-        this._cancelDesktopRestore();
+        this._clearDesktopRevealState(false);
 
         // Capture source launch rect & tilt BEFORE unminimizing
         const clickedContainer = this._containers.find(c => c._groupRef?.key === sourceGroup.key) ?? null;
@@ -1747,6 +1758,157 @@ export default class StageArc extends Extension {
         }
     }
 
+    _cancelDesktopSidebarDelay() {
+        if (this._desktopSidebarHideDelayTo) {
+            GLib.source_remove(this._desktopSidebarHideDelayTo);
+            this._desktopSidebarHideDelayTo = null;
+        }
+    }
+
+    _isDesktopRevealActive() {
+        return Boolean(
+            this._clickDesktopToReveal &&
+            this._desktopRevealWins &&
+            this._desktopRevealWins.size > 0
+        );
+    }
+
+    _getPeekCoords() {
+        const geo = this._geo;
+        const recessRatio = 0.58;
+        if (this._pos === 'right') {
+            return {
+                x: geo.visX + Math.round(geo.panelW * recessRatio),
+                y: this._panel?.y ?? geo.visY,
+            };
+        }
+        if (this._pos === 'bottom') {
+            return {
+                x: geo.visX,
+                y: geo.visY + Math.round(geo.panelH * recessRatio),
+            };
+        }
+        return {
+            x: geo.visX - Math.round(geo.panelW * recessRatio),
+            y: this._panel?.y ?? geo.visY,
+        };
+    }
+
+    _recedePanelToPeek(animate = true) {
+        if (!this._panel || !this._isVisible || this._dragging || !this._geo) return;
+        this._cancelDesktopSidebarDelay();
+        this._cancelHide();
+        this._hideTooltip(true);
+        this._desktopSidebarReceded = true;
+        const { x, y } = this._getPeekCoords();
+        this._panel.remove_all_transitions();
+        if (animate) {
+            this._panel.ease({
+                x, y,
+                opacity: 215,
+                duration: Math.max(200, Math.round(280 * this._animSpeed)),
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+            });
+        } else {
+            this._panel.set_position(x, y);
+            this._panel.opacity = 215;
+        }
+    }
+
+    _restorePanelFromPeek(animate = true) {
+        if (!this._panel || !this._desktopSidebarReceded || !this._geo) {
+            this._desktopSidebarReceded = false;
+            return;
+        }
+        this._desktopSidebarReceded = false;
+        if (!this._isVisible) return;
+        const targetY = this._pos === 'bottom' ? this._geo.visY : this._panel.y;
+        this._panel.remove_all_transitions();
+        if (animate) {
+            this._panel.ease({
+                x: this._geo.visX,
+                y: targetY,
+                opacity: 255,
+                duration: Math.max(160, Math.round(220 * this._animSpeed)),
+                mode: Clutter.AnimationMode.EASE_OUT_QUART,
+            });
+        } else {
+            this._panel.set_position(this._geo.visX, targetY);
+            this._panel.opacity = 255;
+        }
+    }
+
+    _applyDesktopRevealSidebarState(delayMs = 55) {
+        this._cancelDesktopSidebarDelay();
+        if (!this._isDesktopRevealActive() || this._isSwitching) return;
+        const mode = this._desktopRevealSidebarMode || 'keep';
+
+        if (mode === 'hide') {
+            this._persistMode = false;
+            this._desktopSidebarReceded = false;
+            if (!this._isVisible) {
+                this._syncEdgeBarrier();
+                return;
+            }
+            const runHide = () => {
+                if (!this._isDesktopRevealActive() || this._desktopRevealSidebarMode !== 'hide' || this._isSwitching)
+                    return;
+                this._persistMode = false;
+                this._hidePanel();
+            };
+            if (delayMs > 0) {
+                this._desktopSidebarHideDelayTo = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                    this._desktopSidebarHideDelayTo = null;
+                    runHide();
+                    return GLib.SOURCE_REMOVE;
+                });
+            } else {
+                runHide();
+            }
+            return;
+        }
+
+        if (mode === 'peek') {
+            if (!this._isVisible) {
+                this._persistMode = true;
+                this._showPanel(true);
+                return;
+            }
+            const runPeek = () => {
+                if (!this._isDesktopRevealActive() || this._desktopRevealSidebarMode !== 'peek' || this._isSwitching)
+                    return;
+                this._recedePanelToPeek(true);
+            };
+            if (delayMs > 0) {
+                this._desktopSidebarHideDelayTo = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                    this._desktopSidebarHideDelayTo = null;
+                    runPeek();
+                    return GLib.SOURCE_REMOVE;
+                });
+            } else {
+                runPeek();
+            }
+            return;
+        }
+
+        // 'keep' mode
+        if (this._desktopSidebarReceded)
+            this._restorePanelFromPeek(true);
+        if (!this._isVisible)
+            this._checkPersistence();
+    }
+
+    _clearDesktopRevealState(restoreSidebar = true) {
+        const hadReveal = Boolean(this._desktopRevealWins && this._desktopRevealWins.size > 0);
+        this._desktopRevealWins = null;
+        this._cancelDesktopRestore();
+        this._cancelDesktopSidebarDelay();
+        if (this._desktopSidebarReceded)
+            this._restorePanelFromPeek(restoreSidebar);
+        if (restoreSidebar && hadReveal && !this._isVisible && !this._isSwitching)
+            this._schedulePersistenceCheck(50);
+    }
+
     _cancelDesktopFocusPoll() {
         if (this._desktopFocusPollId) {
             GLib.source_remove(this._desktopFocusPollId);
@@ -1860,8 +2022,7 @@ export default class StageArc extends Extension {
                 const [px, py] = event.get_coords();
                 if (this._isPointOnEmptyDesktop(px, py)) {
                     if (this._desktopRestoreTo) {
-                        this._cancelDesktopRestore();
-                        this._desktopRevealWins = null;
+                        this._clearDesktopRevealState(true);
                         this._desktopClickDown = null;
                         return Clutter.EVENT_PROPAGATE;
                     }
@@ -1892,6 +2053,7 @@ export default class StageArc extends Extension {
 
     _teardownDesktopClick() {
         this._cancelDesktopRestore();
+        this._cancelDesktopSidebarDelay();
         this._cancelDesktopFocusPoll();
         if (this._desktopClickSig) {
             try { global.stage.disconnect(this._desktopClickSig); } catch (_) {}
@@ -1899,6 +2061,7 @@ export default class StageArc extends Extension {
         }
         this._desktopClickDown = null;
         this._desktopRevealWins = null;
+        this._desktopSidebarReceded = false;
         this._desktopPollHeld = false;
         this._desktopPollPress = null;
     }
@@ -1952,7 +2115,11 @@ export default class StageArc extends Extension {
                     return GLib.SOURCE_REMOVE;
                 const toRestore = [...this._desktopRevealWins].filter(w => w.get_compositor_private());
                 this._desktopRevealWins = null;
-                if (toRestore.length === 0) return GLib.SOURCE_REMOVE;
+                this._cancelDesktopSidebarDelay();
+                if (toRestore.length === 0) {
+                    if (this._desktopSidebarReceded) this._restorePanelFromPeek(true);
+                    return GLib.SOURCE_REMOVE;
+                }
 
                 const firstGroup = this._getGroupForWindow(toRestore[0], ws);
                 const container = firstGroup
@@ -1960,6 +2127,9 @@ export default class StageArc extends Extension {
                     : this._containers[0];
                 const srcRect = container ? this._getGroupRect(container._groupRef) : this._getFallbackSidebarRect();
                 const startTilt = container?._grid?._perspEffect?._strength ?? 1.0;
+
+                if (this._desktopSidebarReceded)
+                    this._restorePanelFromPeek(true);
 
                 this._isSwitching = true;
                 this._externalSwitchGuard = true;
@@ -3781,8 +3951,7 @@ export default class StageArc extends Extension {
             }
 
             this._stageParkedWins.delete(win);
-            this._desktopRevealWins = null;
-            this._cancelDesktopRestore();
+            this._clearDesktopRevealState(false);
             this._stripUnminimizeMagicLamp(actor);
 
             const ws = global.workspace_manager.get_active_workspace();
@@ -4217,7 +4386,9 @@ export default class StageArc extends Extension {
             this._redraw();
         }
         this._checkPersistence();
-        if (!this._persistMode && this._isVisible) {
+        if (this._isDesktopRevealActive() && this._desktopRevealSidebarMode !== 'keep') {
+            this._applyDesktopRevealSidebarState(55);
+        } else if (!this._persistMode && this._isVisible) {
             this._hidePanel();
         }
         this._justLandedWinIds = null;
@@ -4288,8 +4459,7 @@ export default class StageArc extends Extension {
         // Cancel pending tooltip timer & desktop-reveal restore state
         if (this._tooltipTimer) { GLib.source_remove(this._tooltipTimer); this._tooltipTimer = null; }
         this._hideTooltip(true);
-        this._desktopRevealWins = null;
-        this._cancelDesktopRestore();
+        this._clearDesktopRevealState(false);
 
         // Capture clicked container, visual launch rect & current tilt BEFORE any focus change
         const clickedContainer = this._containers.find(c => c._groupRef?.key === group.key) ?? null;
@@ -4430,6 +4600,11 @@ export default class StageArc extends Extension {
 
     _checkPersistence() {
         if (this._isSwitching || this._manualFadeGuard) return;
+        // During desktop-reveal 'hide' mode, keep sidebar tucked off-screen (edge hover still pops it out temporarily)
+        if (this._isDesktopRevealActive() && this._desktopRevealSidebarMode === 'hide') {
+            this._persistMode = false;
+            return;
+        }
         if (!this._persistEnabled) {
             if (this._persistMode) { this._persistMode = false; this._hidePanel(); }
             return;
@@ -4468,7 +4643,10 @@ export default class StageArc extends Extension {
 
         if (clear && !this._persistMode) {
             this._persistMode = true;
-            if (!this._isVisible) this._showPanel();
+            if (!this._isVisible) {
+                const startPeek = this._isDesktopRevealActive() && this._desktopRevealSidebarMode === 'peek';
+                this._showPanel(startPeek);
+            }
         } else if (!clear && this._persistMode) {
             this._persistMode = false;
             this._hidePanel();
@@ -4499,7 +4677,7 @@ export default class StageArc extends Extension {
 
     // ── Show / Hide ───────────────────────────────────────────────────────────
 
-    _showPanel() {
+    _showPanel(startInPeek = false) {
         if (this._isVisible) return;
         if (Main.overview.visible) return;
 
@@ -4521,7 +4699,9 @@ export default class StageArc extends Extension {
         }
 
         this._isVisible = true;
+        this._desktopSidebarReceded = Boolean(startInPeek);
         this._cancelHide();
+        this._cancelDesktopSidebarDelay();
         this._removeEdgeBarrier();
         this._disableUnredirect();
         this._redraw();
@@ -4534,15 +4714,20 @@ export default class StageArc extends Extension {
                       : geo.visX;
         const startY  = this._pos === 'bottom' ? geo.hidY + offPad : targetY;
 
+        const peekCoords = startInPeek ? this._getPeekCoords() : null;
+        const destX = startInPeek ? peekCoords.x : geo.visX;
+        const destY = startInPeek ? peekCoords.y : targetY;
+        const destOpacity = startInPeek ? 215 : 255;
+
         this._panel.remove_all_transitions();
         this._panel.set_position(startX, startY);
-        // Keep opacity=255 from frame 0 so Clutter.DeformEffect never bakes mid-fade alpha into its offscreen FBO
-        this._panel.opacity = 255;
+        // Keep opacity non-zero from frame 0
+        this._panel.opacity = destOpacity;
         this._panel.show();
         // Cohesive macOS-style single slide-in
         this._panel.ease({
-            x: geo.visX,
-            y: targetY,
+            x: destX,
+            y: destY,
             duration: Math.max(160, Math.round(240 * this._animSpeed)),
             mode: Clutter.AnimationMode.EASE_OUT_QUART,
         });
@@ -4551,7 +4736,9 @@ export default class StageArc extends Extension {
     _hidePanel() {
         if (!this._isVisible) return;
         this._isVisible = false;
+        this._desktopSidebarReceded = false;
         this._cancelHide();
+        this._cancelDesktopSidebarDelay();
         this._hideTooltip();
         if (this._refreshTo) { GLib.source_remove(this._refreshTo); this._refreshTo = null; }
         const geo = this._geo;
@@ -4579,6 +4766,17 @@ export default class StageArc extends Extension {
     }
 
     _startHide() {
+        if (this._isDesktopRevealActive() && this._desktopRevealSidebarMode === 'peek') {
+            this._cancelHide();
+            this._hideTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._hideDelay, () => {
+                this._hideTimer = null;
+                if (this._isDesktopRevealActive() && this._desktopRevealSidebarMode === 'peek' && !this._dragging) {
+                    this._recedePanelToPeek(true);
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
         if (this._persistMode) return;
         this._cancelHide();
         this._hideTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._hideDelay, () => {

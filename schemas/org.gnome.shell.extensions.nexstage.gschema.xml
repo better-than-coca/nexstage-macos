@@ -155,6 +155,12 @@
       <description>Click exposed desktop wallpaper to park the active stage into the sidebar, and click again to restore</description>
     </key>
 
+    <key name="desktop-reveal-sidebar-mode" type="s">
+      <default>'keep'</default>
+      <summary>Sidebar Mode on Desktop Reveal</summary>
+      <description>Sidebar behavior after clicking empty desktop: keep = stay visible, peek = half-recede to screen edge, hide = slide off-screen completely</description>
+    </key>
+
     <key name="nudge-new-windows" type="b">
       <default>true</default>
       <summary>Nudge New Normal Windows Clear of Sidebar</summary>
