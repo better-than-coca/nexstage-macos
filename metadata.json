@@ -1,7 +1,7 @@
 {
   "uuid": "nexstage@nexvar",
-  "name": "NexStage — Stage Manager for GNOME",
-  "description": "Stage Manager for GNOME 46–50. A macOS-style sidebar of live window thumbnails with smooth animations, an arc-carousel or vertical layout, raise/minimize-others modes, multi-monitor support, drag reorder, badges, and a 4-tab preferences window. Wayland & X11 ready. Built by NexVar.",
+  "name": "NexStage — 台前调度",
+  "description": "适用于 GNOME 46–50 的 macOS 风格台前调度扩展：支持实时窗口缩略图侧栏、竖排/弧形布局、窗口直飞侧栏切换动画（不干扰 Dock 神灯最小化）、多显示器、拖拽排序、窗口数量角标与完整简体中文设置。",
   "shell-version": ["46", "47", "48", "49", "50"],
   "version": 1,
   "version-name": "1.0.0",

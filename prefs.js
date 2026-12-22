@@ -23,23 +23,23 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
     _buildLayoutPage(window, settings) {
         const page = new Adw.PreferencesPage({
-            title: 'Layout',
+            title: '布局',
             icon_name: 'view-grid-symbolic',
         });
         window.add(page);
 
         // ── Appearance ──
         const appearGroup = new Adw.PreferencesGroup({
-            title: 'Appearance',
-            description: 'Panel layout and positioning',
+            title: '外观与位置',
+            description: '侧栏布局方式、位置与卡片尺寸',
         });
         page.add(appearGroup);
 
         // Layout mode
         const modeRow = new Adw.ComboRow({
-            title: 'Layout Mode',
-            subtitle: 'Arc carousel or vertical stack',
-            model: new Gtk.StringList({ strings: ['Arc', 'Vertical'] }),
+            title: '布局模式',
+            subtitle: '弧形轮盘或仿 macOS 竖排列表',
+            model: new Gtk.StringList({ strings: ['弧形轮盘', '竖排列表'] }),
         });
         const modeValues = ['arc', 'vertical'];
         modeRow.selected = modeValues.indexOf(settings.get_string('layout-mode'));
@@ -50,9 +50,9 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
         // Position
         const posRow = new Adw.ComboRow({
-            title: 'Panel Position',
-            subtitle: 'Which screen edge the panel slides in from',
-            model: new Gtk.StringList({ strings: ['Left', 'Right', 'Bottom'] }),
+            title: '侧栏位置',
+            subtitle: '台前调度侧栏贴靠的屏幕边缘',
+            model: new Gtk.StringList({ strings: ['左侧', '右侧', '底部'] }),
         });
         const posValues = ['left', 'right', 'bottom'];
         posRow.selected = posValues.indexOf(settings.get_string('panel-position'));
@@ -63,59 +63,59 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
         // Thumbnail size
         appearGroup.add(this._spinRow(settings, 'thumbnail-size',
-            'Thumbnail Size', 'Percentage of base size (100 = default)',
+            '缩略图大小', '相对基础尺寸的百分比（100 为默认）',
             60, 150, 5));
 
         // Panel margin
         appearGroup.add(this._spinRow(settings, 'panel-margin',
-            'Panel Margin', 'Distance from screen edge in pixels',
+            '边缘间距', '侧栏卡片与屏幕边缘的距离（像素）',
             0, 24, 2));
 
         // Angle (arc only)
         appearGroup.add(this._spinRow(settings, 'angle-step',
-            'Angle Between Items', 'Arc mode — smaller values show more items',
+            '卡片夹角', '仅弧形模式生效，越小可同时显示越多卡片',
             8, 30, 1));
 
         // Vertical spacing
         appearGroup.add(this._spinRow(settings, 'vert-spacing',
-            'Vertical Spacing', 'Pixels between thumbnails in vertical mode',
+            '纵向间距', '竖排模式下缩略图之间的间隔（像素）',
             0, 40, 2));
 
         // ── Visual Elements ──
         const visualGroup = new Adw.PreferencesGroup({
-            title: 'Visual Elements',
-            description: 'Toggle visual features on or off',
+            title: '视觉元素',
+            description: '按需开关卡片与侧栏上的视觉细节',
         });
         page.add(visualGroup);
 
         visualGroup.add(this._switchRow(settings, 'show-panel-background',
-            'Panel Background', 'Semi-transparent dark background behind the panel'));
+            '侧栏背景底板', '在侧栏后方显示半透明深色圆角背景'));
 
         visualGroup.add(this._switchRow(settings, 'show-app-label',
-            'App Name Labels', 'Show application name below each thumbnail'));
+            '应用名称标签', '在每组缩略图下方显示应用名称'));
 
         visualGroup.add(this._switchRow(settings, 'highlight-active',
-            'Highlight Active App', 'Blue border on the currently focused app'));
+            '高亮当前应用', '为当前聚焦的应用卡片添加蓝色边框'));
 
         visualGroup.add(this._switchRow(settings, 'show-window-count',
-            'Window Count Badge', 'Show count on groups with multiple windows'));
+            '窗口数量角标', '多窗口分组在缩略图上显示数量角标'));
 
         visualGroup.add(this._switchRow(settings, 'show-tooltip',
-            'Window Title Tooltip', 'Show window title on hover'));
+            '悬停标题提示', '鼠标悬停在缩略图上时显示窗口标题'));
 
         // ── Close Button ──
         const closeGroup = new Adw.PreferencesGroup({
-            title: 'Close Button',
+            title: '关闭按钮',
         });
         page.add(closeGroup);
 
         closeGroup.add(this._switchRow(settings, 'show-close-button',
-            'Show Close Button', 'Hover to reveal close button on cards'));
+            '显示关闭按钮', '鼠标悬停在卡片上时显示关闭按钮'));
 
         const closePosRow = new Adw.ComboRow({
-            title: 'Button Position',
-            subtitle: 'Which corner the close button appears in',
-            model: new Gtk.StringList({ strings: ['Right', 'Left'] }),
+            title: '按钮位置',
+            subtitle: '关闭按钮位于卡片的哪一角',
+            model: new Gtk.StringList({ strings: ['右上角', '左上角'] }),
         });
         const closePosValues = ['right', 'left'];
         closePosRow.selected = closePosValues.indexOf(settings.get_string('close-button-position'));
@@ -129,24 +129,24 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
     _buildBehaviorPage(window, settings) {
         const page = new Adw.PreferencesPage({
-            title: 'Behavior',
+            title: '行为',
             icon_name: 'preferences-system-symbolic',
         });
         window.add(page);
 
         // ── Window Switching ──
         const switchGroup = new Adw.PreferencesGroup({
-            title: 'Window Switching',
-            description: 'How apps behave when selected from the panel',
+            title: '窗口切换',
+            description: '点击侧栏缩略图时的调度方式',
         });
         page.add(switchGroup);
 
         const activateRow = new Adw.ComboRow({
-            title: 'Activate Mode',
-            subtitle: 'What happens when you click a thumbnail',
+            title: '切换模式',
+            subtitle: '点击缩略图时是否收起其他窗口到侧栏',
             model: new Gtk.StringList({ strings: [
-                'Raise Only — bring to front, keep others visible',
-                'Focus — bring to front and minimize others',
+                '仅置顶 — 仅抬高目标窗口，保留其他窗口',
+                '聚焦（仿 macOS）— 切入目标并收起其他窗口至侧栏',
             ]}),
         });
         const activateValues = ['raise', 'focus'];
@@ -156,43 +156,58 @@ export default class StageArcPreferences extends ExtensionPreferences {
         );
         switchGroup.add(activateRow);
 
+        switchGroup.add(this._switchRow(settings, 'hide-active-group',
+            '只显示后台分组（仿 macOS）', '侧栏隐藏当前正在使用的应用组，仅展示待切换的后台分组'));
+
+        switchGroup.add(this._switchRow(settings, 'intercept-system-switch',
+            '联动 Dock / Alt+Tab / 新开应用', '切换后台组或启动新应用时自动走台前调度（标题栏最小化与 Dock 收起仍保留神灯）'));
+
+        switchGroup.add(this._switchRow(settings, 'click-desktop-to-reveal',
+            '单击空白桌面收起舞台', '点击桌面空白区域将当前窗口组退回侧栏，再次单击空白桌面恢复'));
+
+        switchGroup.add(this._switchRow(settings, 'nudge-new-windows',
+            '新开普通窗口自动避让侧栏', '首次打开未最大化窗口若压到侧栏，自动温和居中到右侧剩余区（不阻拦最大化）'));
+
+        switchGroup.add(this._switchRow(settings, 'mru-ordering',
+            '按最近使用置顶排序（MRU）', '退回侧栏的旧应用固定飞入顶部第 1 槽位，其余卡片平滑下移'));
+
         // ── Panel Behavior ──
         const panelGroup = new Adw.PreferencesGroup({
-            title: 'Panel Behavior',
+            title: '侧栏行为',
         });
         page.add(panelGroup);
 
         panelGroup.add(this._switchRow(settings, 'persistent-mode',
-            'Persistent Mode', 'Keep panel visible when edge area is clear of windows'));
+            '常驻显示', '边缘没有窗口遮挡时保持侧栏可见'));
 
         panelGroup.add(this._switchRow(settings, 'reserve-screen-space',
-            'Reserve Screen Space', 'Maximized windows won\'t overlap the sidebar (macOS-style)'));
+            '预留屏幕空间', '最大化窗口不遮挡台前调度侧栏（仿 macOS）'));
 
         panelGroup.add(this._spinRow(settings, 'hide-delay',
-            'Hide Delay', 'Milliseconds before the panel hides after mouse leaves',
+            '隐藏延迟', '鼠标离开后多少毫秒隐藏侧栏',
             100, 2000, 50));
 
         panelGroup.add(this._spinRow(settings, 'scroll-speed',
-            'Scroll Speed', '1 = slowest, 20 = fastest',
+            '滚动速度', '1 为最慢，20 为最快',
             1, 20, 1));
 
         panelGroup.add(this._spinRow(settings, 'max-recent-groups',
-            'Max Recent Groups', 'Maximum number of app groups shown in sidebar',
+            '最大分组数量', '侧栏最多显示的最近应用分组数',
             3, 12, 1));
 
         // ── Multi-Monitor ──
         const monitorGroup = new Adw.PreferencesGroup({
-            title: 'Multi-Monitor',
-            description: 'How Stage Manager works with multiple displays',
+            title: '多显示器',
+            description: '连接多个屏幕时的显示策略',
         });
         page.add(monitorGroup);
 
         const multiMonRow = new Adw.ComboRow({
-            title: 'Monitor Mode',
-            subtitle: 'Single panel for all monitors or separate per display',
+            title: '显示器模式',
+            subtitle: '单一侧栏管理所有屏幕，或每块屏幕独立显示',
             model: new Gtk.StringList({ strings: [
-                'Single — one panel controls all monitors',
-                'Separate — each monitor has its own panel',
+                '单侧栏 — 在主屏统一管理所有屏幕',
+                '独立侧栏 — 每个屏幕只显示自身窗口',
             ]}),
         });
         const multiMonValues = ['single', 'separate'];
@@ -207,27 +222,27 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
     _buildAnimationPage(window, settings) {
         const page = new Adw.PreferencesPage({
-            title: 'Animation',
+            title: '动画',
             icon_name: 'media-playback-start-symbolic',
         });
         window.add(page);
 
         const animGroup = new Adw.PreferencesGroup({
-            title: 'Animation Settings',
-            description: 'Control animation speed and card appearance',
+            title: '动画与透视',
+            description: '调整切换动画时长与未激活卡片的 3D 透视外观',
         });
         page.add(animGroup);
 
         animGroup.add(this._spinRow(settings, 'animation-speed',
-            'Animation Speed', '50 = fast, 100 = normal, 200 = slow',
+            '动画时长倍率', '50 为最快，100 为标准，200 为最慢',
             50, 200, 10));
 
         animGroup.add(this._spinRow(settings, 'inactive-tilt',
-            'Inactive Card Tilt', 'Perspective tilt angle for inactive cards (0 = flat)',
+            '未激活卡片透视强度', '本地 3D 梯形透视收窄程度（0 平正，8 仿 macOS，15 最强）',
             0, 15, 1));
 
         animGroup.add(this._spinRow(settings, 'inactive-scale',
-            'Inactive Card Scale', 'Size percentage for inactive cards (100 = same as active)',
+            '未激活卡片缩放', '非当前卡片的缩放百分比（100 为不缩小）',
             70, 100, 1));
     }
 
@@ -235,23 +250,23 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
     _buildShortcutsPage(window, settings) {
         const page = new Adw.PreferencesPage({
-            title: 'Shortcuts',
+            title: '快捷键',
             icon_name: 'input-keyboard-symbolic',
         });
         window.add(page);
 
         const keysGroup = new Adw.PreferencesGroup({
-            title: 'Keyboard Shortcuts',
-            description: 'Click Set to record a shortcut, or Clear to disable it.',
+            title: '键盘快捷键',
+            description: '点击「设置」录制快捷键，点击「清除」禁用。',
         });
         page.add(keysGroup);
 
         [
-            { key: 'keybinding-toggle',   title: 'Toggle Panel',           subtitle: 'Open or close the carousel' },
-            { key: 'keybinding-next',      title: 'Navigate Next',          subtitle: 'Scroll carousel forward' },
-            { key: 'keybinding-prev',      title: 'Navigate Previous',      subtitle: 'Scroll carousel backward' },
-            { key: 'keybinding-activate',  title: 'Activate Centered Item', subtitle: 'Switch to the app in the center' },
-            { key: 'keybinding-close',     title: 'Close Focused Window',   subtitle: 'Close the first window of the centered app' },
+            { key: 'keybinding-toggle',   title: '显示/隐藏侧栏',   subtitle: '展开或收起台前调度侧栏' },
+            { key: 'keybinding-next',      title: '下一个分组',      subtitle: '向后切换轮盘/列表中的分组' },
+            { key: 'keybinding-prev',      title: '上一个分组',      subtitle: '向前切换轮盘/列表中的分组' },
+            { key: 'keybinding-activate',  title: '激活当前项',      subtitle: '切换到当前选中的居中应用' },
+            { key: 'keybinding-close',     title: '关闭当前窗口',    subtitle: '关闭当前居中分组的首个窗口' },
         ].forEach(({ key, title, subtitle }) =>
             keysGroup.add(this._makeKeybindingRow(key, title, subtitle))
         );
@@ -283,19 +298,19 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
         const accelLabel = new Gtk.ShortcutLabel({
             valign: Gtk.Align.CENTER,
-            disabled_text: 'Disabled',
+            disabled_text: '未设置',
         });
         const current = this._settings.get_strv(settingKey)[0] ?? '';
         accelLabel.set_accelerator(current);
 
         const setBtn = new Gtk.Button({
-            label: 'Set',
+            label: '设置',
             valign: Gtk.Align.CENTER,
             css_classes: ['flat'],
         });
 
         const clearBtn = new Gtk.Button({
-            label: 'Clear',
+            label: '清除',
             valign: Gtk.Align.CENTER,
             css_classes: ['flat', 'destructive-action'],
         });
@@ -321,15 +336,15 @@ export default class StageArcPreferences extends ExtensionPreferences {
 
     _captureKeybinding(settingKey, accelLabel) {
         const dialog = new Adw.MessageDialog({
-            heading: 'Set Shortcut',
-            body: 'Press the key combination you want to use.\nPress Escape to cancel.',
+            heading: '设置快捷键',
+            body: '请按下要绑定的组合键。\n按 Esc 取消。',
             transient_for: this._window,
             modal: true,
         });
-        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('cancel', '取消');
 
         const hint = new Gtk.Label({
-            label: '<span size="large">Waiting for key\u2026</span>',
+            label: '<span size="large">等待按键\u2026</span>',
             use_markup: true,
             margin_top: 8, margin_bottom: 4,
         });

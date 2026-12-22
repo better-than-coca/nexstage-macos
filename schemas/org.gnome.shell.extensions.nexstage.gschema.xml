@@ -137,6 +137,36 @@
       <description>raise = bring to front only, focus = bring to front and minimize others</description>
     </key>
 
+    <key name="hide-active-group" type="b">
+      <default>true</default>
+      <summary>Hide Active Group</summary>
+      <description>Only show background window groups in the sidebar (macOS Stage Manager style)</description>
+    </key>
+
+    <key name="intercept-system-switch" type="b">
+      <default>true</default>
+      <summary>Intercept System Window Switches</summary>
+      <description>Link Dock clicks on parked groups, Alt+Tab, and newly launched apps to Stage Manager while preserving Magic Lamp for manual minimize</description>
+    </key>
+
+    <key name="click-desktop-to-reveal" type="b">
+      <default>true</default>
+      <summary>Click Wallpaper to Reveal Desktop</summary>
+      <description>Click exposed desktop wallpaper to park the active stage into the sidebar, and click again to restore</description>
+    </key>
+
+    <key name="nudge-new-windows" type="b">
+      <default>true</default>
+      <summary>Nudge New Normal Windows Clear of Sidebar</summary>
+      <description>Gently center newly created unmaximized windows clear of the sidebar without interfering with manual moves or maximize</description>
+    </key>
+
+    <key name="mru-ordering" type="b">
+      <default>true</default>
+      <summary>MRU Top-Insert Ordering</summary>
+      <description>Place the most recently parked window group at the top slot and shift remaining cards down (macOS Stage Manager style)</description>
+    </key>
+
     <key name="animation-speed" type="i">
       <default>100</default>
       <range min="50" max="200"/>
