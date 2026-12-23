@@ -333,6 +333,7 @@ export default class StageArc extends Extension {
                     this._maybeNudgeNewWindow(win);
 
                     // Phase 3: If an independent new app window opens on the active workspace, park the old stage
+                    let parkedOld = false;
                     if (this._interceptSystemSwitch && this._activateMode === 'focus' &&
                         !this._isSwitching && !this._externalSwitchGuard &&
                         !Main.overview.visible && !Main.overview.animationInProgress &&
@@ -342,9 +343,16 @@ export default class StageArc extends Extension {
                         if (ws && win.get_workspace?.() === ws && (!focused || focused === win)) {
                             const newGroup = this._getGroupForWindow(win, ws);
                             if (newGroup && newGroup.windows.length > 0) {
-                                this._parkOtherWindowsToSidebar(new Set(newGroup.windows), ws, win);
+                                parkedOld = this._parkOtherWindowsToSidebar(new Set(newGroup.windows), ws, win);
                             }
                         }
+                    }
+
+                    // Only refresh/check persistence once the new window is ready and didn't kick off a stage switch;
+                    // avoids prematurely painting an unfocused brand-new window into the sidebar before focus lands.
+                    if (!parkedOld) {
+                        if (this._isVisible && !this._isSwitching && !this._manualFadeGuard) this._refresh();
+                        this._schedulePersistenceCheck(180);
                     }
                 };
 
@@ -382,10 +390,10 @@ export default class StageArc extends Extension {
                     runOnce();
                     return GLib.SOURCE_REMOVE;
                 });
+            } else {
+                if (this._isVisible && !this._isSwitching && !this._manualFadeGuard) this._refresh();
+                this._schedulePersistenceCheck(250);
             }
-
-            if (this._isVisible && !this._isSwitching && !this._manualFadeGuard) this._refresh();
-            this._schedulePersistenceCheck(250);
         });
         this._restackedSig = global.display.connect('restacked', () => {
             if (this._isVisible && !this._isSwitching && !this._manualFadeGuard) this._refresh();
@@ -1443,7 +1451,8 @@ export default class StageArc extends Extension {
     }
 
     _mergeIntoActive(sourceGroup, focusWin = null) {
-        if (!sourceGroup) return;
+        if (!sourceGroup || this._isSwitching) return;
+        if (this._refreshTo) { GLib.source_remove(this._refreshTo); this._refreshTo = null; }
         const ws = global.workspace_manager.get_active_workspace();
         const tracker = Shell.WindowTracker.get_default();
 
@@ -1482,6 +1491,7 @@ export default class StageArc extends Extension {
 
         // Immediately dissolve the merged card as its window flies into the active stage
         if (clickedContainer) {
+            clickedContainer.reactive = false;
             clickedContainer.ease({
                 opacity: 0,
                 scale_x: 1.03, scale_y: 1.03,
@@ -2306,7 +2316,8 @@ export default class StageArc extends Extension {
 
         this._refreshTo = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
             this._refreshTo = null;
-            if (!this._isVisible) return GLib.SOURCE_REMOVE;
+            if (!this._isVisible || this._isSwitching || this._manualFadeGuard)
+                return GLib.SOURCE_REMOVE;
             this._buildGroups();
             const sig = this._computeRenderSig();
             if (!force && sig === this._lastRenderSig && this._containers.length > 0)
@@ -2413,6 +2424,23 @@ export default class StageArc extends Extension {
                     tracker.get_window_app(w)?.get_id() === this._lastFocusedStageAppId
                 );
                 if (stillVisible) activeId = this._lastFocusedStageAppId;
+            } else if (!focused) {
+                // Focus transiently moved to GNOME Shell chrome (e.g. clicking Dock, top bar, or app launch):
+                // keep hiding the still-visible foreground stage app so it never prematurely pops into the sidebar!
+                const visibleStageWins = workspace.list_windows().filter(w =>
+                    !w.minimized && this._isStageManageableWindow(w)
+                );
+                if (visibleStageWins.length > 0) {
+                    const hasLast = this._lastFocusedStageAppId && visibleStageWins.some(w =>
+                        tracker.get_window_app(w)?.get_id() === this._lastFocusedStageAppId
+                    );
+                    if (hasLast) {
+                        activeId = this._lastFocusedStageAppId;
+                    } else {
+                        const topApp = tracker.get_window_app(visibleStageWins[0]);
+                        activeId = topApp ? topApp.get_id() : null;
+                    }
+                }
             }
             if (activeId) {
                 this._groups = this._groups.filter(g => !g.appIds.includes(activeId));
@@ -2723,6 +2751,7 @@ export default class StageArc extends Extension {
             });
 
             container.connect('button-press-event', (_a, event) => {
+                if (this._isSwitching) return Clutter.EVENT_STOP;
                 if (event.get_button() === 3) {
                     const [px, py] = global.get_pointer();
                     this._showContextMenu(group, px, py);
@@ -2738,7 +2767,7 @@ export default class StageArc extends Extension {
             });
 
             container.connect('button-release-event', (_a, event) => {
-                if (this._dragging) return Clutter.EVENT_STOP;
+                if (this._dragging || this._isSwitching) return Clutter.EVENT_STOP;
                 const btn = event.get_button();
 
                 // Middle-click: close front window (only when stacked; cards handle it when fanned)
@@ -3050,6 +3079,7 @@ export default class StageArc extends Extension {
             });
 
             container.connect('button-press-event', (_a, event) => {
+                if (this._isSwitching) return Clutter.EVENT_STOP;
                 if (event.get_button() === 3) {
                     const [px, py] = global.get_pointer();
                     this._showContextMenu(group, px, py);
@@ -3065,7 +3095,7 @@ export default class StageArc extends Extension {
             });
 
             container.connect('button-release-event', (_a, event) => {
-                if (this._dragging) return Clutter.EVENT_STOP;
+                if (this._dragging || this._isSwitching) return Clutter.EVENT_STOP;
                 const btn = event.get_button();
 
                 // Middle-click: close front window (only when stacked; cards handle it when fanned)
@@ -3106,6 +3136,35 @@ export default class StageArc extends Extension {
                 });
             }
         });
+
+        // If the pointer is still resting over a newly rebuilt card after a switch settles,
+        // sync its hover highlight/un-tilt immediately so consecutive clicks feel native & responsive.
+        if (!this._isSwitching && !this._manualFadeGuard && !this._desktopSidebarReceded && !this._dragging && this._containers.length > 0) {
+            const [px, py] = global.get_pointer();
+            const panelX = this._panel.x;
+            const hoveredC = this._containers.find(c =>
+                px >= panelX + c._baseX && px <= panelX + c._baseX + c.width &&
+                py >= panelY + c._baseY && py <= panelY + c._baseY + c.height
+            );
+            if (hoveredC) {
+                this._containers.forEach(c => {
+                    const isThis = c === hoveredC;
+                    const tgtScale = isThis ? 1.05 : 0.90;
+                    c.ease({
+                        scale_x: tgtScale, scale_y: tgtScale,
+                        duration: 180, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                    });
+                    c._grid?._perspEffect?.animateTo(isThis ? 0.0 : 1.0, 180);
+                    if (c._nameLabel) {
+                        c._nameLabel.ease({
+                            scale_x: 1 / tgtScale, scale_y: 1 / tgtScale,
+                            duration: 180, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                        });
+                    }
+                });
+                hoveredC._grid?._cards?.[0]?.card?._setHovered?.(true);
+            }
+        }
         this._prevCardScreenY = null;
     }
 
@@ -3417,7 +3476,7 @@ export default class StageArc extends Extension {
             grid._dimCells.push(dim);
 
             card.connect('button-release-event', (_a, ev) => {
-                if (this._dragging) return Clutter.EVENT_STOP;
+                if (this._dragging || this._isSwitching) return Clutter.EVENT_STOP;
                 // Middle-click on individual card closes that specific window
                 if (ev.get_button() === 2) {
                     win.delete(global.get_current_time());
@@ -3739,15 +3798,19 @@ export default class StageArc extends Extension {
 
     // Smoothly shift existing sidebar cards into their exact post-redraw vertical positions
     // when a newly parked group enters MRU Slot 0 (handles both N→N swap and N→N+1 panel recentering).
-    _shiftExistingCardsForTopInsert(wokenIdx, futureCount) {
+    _shiftExistingCardsForTopInsert(wokenIdx, futureCount, extraSkipIdx = -1) {
         if (!this._isVisible || this._layoutMode !== 'vertical' || this._containers.length === 0) return;
         const oldM = this._computeVerticalMetrics(this._groups.length);
         const newM = this._computeVerticalMetrics(futureCount);
         const step = newM.ITEM_H + newM.SPACING;
         const panelShift = newM.panelY - oldM.panelY;
+        let nextSlot = 1; // Slot 0 is reserved for the newly parked outgoing group
         this._containers.forEach((c, i) => {
-            if (wokenIdx >= 0 && i === wokenIdx) return;
-            const newIdx = (wokenIdx >= 0 && i > wokenIdx) ? i : (i + 1);
+            if ((wokenIdx >= 0 && i === wokenIdx) || (extraSkipIdx >= 0 && i === extraSkipIdx))
+                return;
+            const newIdx = nextSlot++;
+            if (c._shiftedThisSwitch) return;
+            c._shiftedThisSwitch = true;
             const targetLocalY = c._baseY + panelShift + (newIdx - i) * step;
             // Sync _baseY immediately so nothing (e.g. hover/fan callbacks) can ever pull the card back up!
             c._baseY = targetLocalY;
@@ -3771,6 +3834,9 @@ export default class StageArc extends Extension {
         });
         if (outgoingWins.length === 0) return false;
 
+        // Cancel any pending debounced refresh so it can never interrupt the in-flight switch
+        if (this._refreshTo) { GLib.source_remove(this._refreshTo); this._refreshTo = null; }
+
         this._isSwitching = true;
         this._externalSwitchGuard = true;
         this._justLandedWinIds = new Set();
@@ -3781,16 +3847,29 @@ export default class StageArc extends Extension {
         const outAppId = outApp ? outApp.get_id() : null;
         const outKey = outAppId ? (this._runtimeMergeMap.get(outAppId) ?? outAppId) : null;
 
-        // Detect if the woken group was already sitting in the sidebar (e.g. Dock click / Alt+Tab)
+        // Detect if the woken group or outgoing group already has a card in the sidebar (avoid N+1 double-count)
         const wokenIdx = this._groups.findIndex(g => g.windows.some(w => keepWinsSet.has(w)));
+        const existingOutIdx = outKey
+            ? this._groups.findIndex((g, idx) => idx !== wokenIdx && g.key === outKey)
+            : -1;
+        const removedCount = (wokenIdx >= 0 ? 1 : 0) + (existingOutIdx >= 0 ? 1 : 0);
         const futureCount = Math.min(
             this._maxGroups,
-            Math.max(1, this._groups.length - (wokenIdx >= 0 ? 1 : 0) + (outKey ? 1 : 0))
+            Math.max(1, this._groups.length - removedCount + (outKey ? 1 : 0))
         );
+
+        if (existingOutIdx >= 0 && this._containers[existingOutIdx]) {
+            this._containers[existingOutIdx].ease({
+                opacity: 0,
+                duration: 60,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            });
+        }
+
         if (this._mruOrdering && outKey) {
             this._promoteMruKey(outKey);
             this._vertOffset = 0;
-            this._shiftExistingCardsForTopInsert(wokenIdx, futureCount);
+            this._shiftExistingCardsForTopInsert(wokenIdx, futureCount, existingOutIdx);
         }
 
         outgoingWins.forEach(w => {
@@ -4455,6 +4534,8 @@ export default class StageArc extends Extension {
     // ── Activate ──────────────────────────────────────────────────────────────
 
     _activateGroup(group, focusWin = null) {
+        if (!group || this._isSwitching) return;
+        if (this._refreshTo) { GLib.source_remove(this._refreshTo); this._refreshTo = null; }
         const tracker = Shell.WindowTracker.get_default();
         // Cancel pending tooltip timer & desktop-reveal restore state
         if (this._tooltipTimer) { GLib.source_remove(this._tooltipTimer); this._tooltipTimer = null; }
@@ -4492,6 +4573,7 @@ export default class StageArc extends Extension {
         // Immediately dissolve the clicked thumbnail as the real window lifts out of its exact slot
         this._containers.forEach(c => {
             if (c._groupRef === group) {
+                c.reactive = false;
                 c.ease({
                     opacity: 0,
                     scale_x: 1.03, scale_y: 1.03,
