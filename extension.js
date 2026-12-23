@@ -9,6 +9,7 @@ import Meta from 'gi://Meta';
 import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PointerWatcher from 'resource:///org/gnome/shell/ui/pointerWatcher.js';
+import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const EDGE_BARRIER_THRESHOLD  = 10;
@@ -151,7 +152,48 @@ const KEYBINDINGS = [
     'keybinding-prev',
     'keybinding-activate',
     'keybinding-close',
+    'keybinding-toggle-stage-manager',
 ];
+
+const StageManagerToggle = GObject.registerClass(
+class StageManagerToggle extends QuickSettings.QuickToggle {
+    _init(settings) {
+        super._init({
+            title: '台前调度',
+            iconName: 'view-paged-symbolic',
+            toggleMode: true,
+        });
+        this._settings = settings;
+        settings.bind(
+            'stage-manager-enabled',
+            this,
+            'checked',
+            Gio.SettingsBindFlags.DEFAULT
+        );
+    }
+
+    setSubtitleText(text) {
+        this.subtitle = text || null;
+    }
+});
+
+const StageManagerIndicator = GObject.registerClass(
+class StageManagerIndicator extends QuickSettings.SystemIndicator {
+    _init(settings) {
+        super._init();
+        this.toggle = new StageManagerToggle(settings);
+        this.quickSettingsItems.push(this.toggle);
+    }
+
+    destroy() {
+        this.quickSettingsItems.forEach(item => {
+            try { item.destroy(); } catch (_) {}
+        });
+        this.quickSettingsItems = [];
+        this.toggle = null;
+        super.destroy();
+    }
+});
 
 export default class StageArc extends Extension {
 
@@ -222,6 +264,12 @@ export default class StageArc extends Extension {
         this._adjustingReserveSet = new Set();
         this._suppressedMinimize = new Set();
         this._suppressedUnminimize = new Map(); // win → { rect, startTilt }
+        this._silentUnminimize = new Set();     // win → strip Magic Lamp & show cleanly without 3D sidebar flight
+        this._qsIndicator = null;
+        this._excludedAppsSet = new Set();
+        this._stageEnabled = true;
+        this._showQuickToggle = true;
+        this._autoArrangeMerged = false;
         this._outgoingAnims = new Map(); // win → { tl, newFrameId, completedId, actor, shadow, shadowVis }
         this._incomingAnims = new Map(); // win → { tl, newFrameId, completedId, actor, shadow, shadowVis }
         this._pendingMinimizeFinalizers = new Map(); // win → { finalize, cancel }
@@ -249,6 +297,7 @@ export default class StageArc extends Extension {
         this._loadOrderMap();
         this._loadConfig();
         this._buildUI();
+        this._setupQuickSettings();
         this._installWmBypass();
         this._installDragUnmerge();
         this._installDesktopClick();
@@ -256,6 +305,7 @@ export default class StageArc extends Extension {
         this._setupKeybindings();
 
         this._focusSig = global.display.connect('notify::focus-window', () => {
+            if (!this._stageEnabled) return;
             this._trackFocus();
             const focused = global.display.get_focus_window();
 
@@ -308,8 +358,10 @@ export default class StageArc extends Extension {
 
             if (this._isVisible && !this._isSwitching && !this._manualFadeGuard) {
                 this._buildGroups();
-                if (this._computeRenderSig() !== this._lastRenderSig)
+                if (this._computeRenderSig() !== this._lastRenderSig) {
+                    this._captureCardPositions();
                     this._redraw();
+                }
             }
         });
 
@@ -321,6 +373,7 @@ export default class StageArc extends Extension {
 
         // Live refresh, one-time gentle nudge, and smart stage switch when new windows open
         this._winCreatedSig = global.display.connect('window-created', (_d, win) => {
+            if (!this._stageEnabled) return;
             // A newly launched manageable window (e.g. double-clicking a desktop icon) supersedes desktop-reveal restore
             if (win && !this._isDesktopWindow(win) && !win.skip_taskbar) {
                 this._clearDesktopRevealState(true);
@@ -405,6 +458,7 @@ export default class StageArc extends Extension {
         this._wsSwitchSig = global.workspace_manager.connect('active-workspace-changed', () => {
             this._disconnectWorkspaceSignals();
             this._connectWorkspaceSignals();
+            this._prevCardScreenY = null;
             // Fade out old content, refresh, fade back in
             if (this._isVisible && this._containers.length > 0) {
                 this._containers.forEach(c => c.ease({ opacity: 0, duration: 120, mode: Clutter.AnimationMode.EASE_IN_QUAD }));
@@ -423,6 +477,7 @@ export default class StageArc extends Extension {
 
         this._overviewShowSig = Main.overview.connect('showing', () => {
             this._cancelDrag();
+            this._closeContextMenu();
             if (this._isVisible) this._hidePanel();
         });
         this._overviewHideSig = Main.overview.connect('hidden', () => {
@@ -440,6 +495,20 @@ export default class StageArc extends Extension {
                 this._refresh();
             } else if (key === 'merge-map') {
                 this._refresh();
+            } else if (key === 'stage-manager-enabled') {
+                let enabled = true;
+                try { enabled = this._settings.get_boolean(key); } catch (_) { enabled = true; }
+                this._setStageManagerEnabled(enabled);
+            } else if (key === 'show-quick-settings-toggle') {
+                try { this._showQuickToggle = this._settings.get_boolean(key); } catch (_) { this._showQuickToggle = true; }
+                if (this._showQuickToggle) this._setupQuickSettings();
+                else this._teardownQuickSettings();
+            } else if (key === 'excluded-apps') {
+                this._loadExcludedApps();
+                this._releaseNewlyExcludedWindows();
+                this._refresh(true);
+            } else if (key === 'auto-arrange-merged') {
+                try { this._autoArrangeMerged = this._settings.get_boolean(key); } catch (_) { this._autoArrangeMerged = false; }
             } else if (key === 'desktop-reveal-sidebar-mode') {
                 try { this._desktopRevealSidebarMode = this._settings.get_string(key); } catch (_) { this._desktopRevealSidebarMode = 'keep'; }
                 if (this._isDesktopRevealActive()) {
@@ -466,6 +535,7 @@ export default class StageArc extends Extension {
 
     disable() {
         this._cancelDrag();
+        this._teardownQuickSettings();
         this._teardownKeybindings();
         this._teardownWmBypass();
         this._teardownDragUnmerge();
@@ -480,7 +550,7 @@ export default class StageArc extends Extension {
         this._restoreUnredirect();
         if (this._switchRefreshTo) { GLib.source_remove(this._switchRefreshTo); this._switchRefreshTo = null; }
         if (this._persistCheckTo)  { GLib.source_remove(this._persistCheckTo);  this._persistCheckTo  = null; }
-        if (this._contextMenu) { this._contextMenu.destroy(); this._contextMenu = null; }
+        this._closeContextMenu();
         this._hideTooltip();
         if (this._tooltipTimer) { GLib.source_remove(this._tooltipTimer); this._tooltipTimer = null; }
 
@@ -523,56 +593,27 @@ export default class StageArc extends Extension {
         const ws = global.workspace_manager.get_active_workspace();
         if (!ws) return;
         this._wsWinAddedSig = ws.connect('window-added', () => {
-            if (this._isSwitching) return;
-            const prevCount = this._containers.length;
+            if (!this._stageEnabled || this._isSwitching || this._manualFadeGuard) return;
             this._refresh();
-            // Animate new container entrance after refresh
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
-                if (this._isSwitching) return GLib.SOURCE_REMOVE;
-                if (this._containers.length > prevCount && this._isVisible) {
-                    const newC = this._containers[this._containers.length - 1];
-                    if (newC) {
-                        newC.set_scale(0.5, 0.5);
-                        newC.opacity = 0;
-                        newC.ease({
-                            scale_x: newC._isActive ? 1.0 : this._inactiveScale,
-                            scale_y: newC._isActive ? 1.0 : this._inactiveScale,
-                            opacity: 255,
-                            duration: 280,
-                            mode: Clutter.AnimationMode.EASE_OUT_BACK,
-                        });
-                    }
-                }
-                return GLib.SOURCE_REMOVE;
-            });
         });
         this._wsWinRemovedSig = ws.connect('window-removed', (_ws, removedWin) => {
             this._stageParkedWins?.delete(removedWin);
-            // Animate the removed window's container shrinking and sliding out
+            if (!this._stageEnabled) return;
+            // Animate the removed window's container shrinking and sliding out only if it was the last window in that group
             const container = this._containers.find(c => {
                 return c._groupRef?.windows?.includes(removedWin);
             });
-            if (container && this._isVisible) {
+            const isLastInGroup = container && (container._groupRef?.windows?.length ?? 0) <= 1;
+            if (isLastInGroup && this._isVisible && !this._isSwitching) {
                 const slideX = this._pos === 'right' ? container._baseX + 30 : container._baseX - 30;
                 container.ease({
                     x: slideX,
                     scale_x: 0.4, scale_y: 0.4,
                     opacity: 0,
-                    duration: 280,
+                    duration: 240,
                     mode: Clutter.AnimationMode.EASE_IN_BACK,
                 });
-                // Remaining containers slide into the gap
-                const idx = this._containers.indexOf(container);
-                this._containers.forEach((c, i) => {
-                    if (i > idx && c !== container) {
-                        c.ease({
-                            y: c._baseY - (c.height * 0.3),
-                            duration: 300,
-                            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                        });
-                    }
-                });
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
                     this._refresh();
                     return GLib.SOURCE_REMOVE;
                 });
@@ -702,7 +743,214 @@ export default class StageArc extends Extension {
         try { this._panelMargin = s.get_int('panel-margin'); } catch (_) { this._panelMargin = 8; }
         try { this._multiMonMode = s.get_string('multi-monitor-mode'); } catch (_) { this._multiMonMode = 'single'; }
         try { this._reserveSpace = s.get_boolean('reserve-screen-space'); } catch (_) { this._reserveSpace = false; }
+        try { this._stageEnabled = s.get_boolean('stage-manager-enabled'); } catch (_) { this._stageEnabled = true; }
+        try { this._showQuickToggle = s.get_boolean('show-quick-settings-toggle'); } catch (_) { this._showQuickToggle = true; }
+        try { this._autoArrangeMerged = s.get_boolean('auto-arrange-merged'); } catch (_) { this._autoArrangeMerged = false; }
+        this._loadExcludedApps();
         this._geo        = this._computeGeo();
+    }
+
+    _loadExcludedApps() {
+        this._excludedAppsSet = new Set();
+        try {
+            const list = this._settings?.get_strv('excluded-apps') ?? [];
+            list.forEach(entry => {
+                const norm = String(entry ?? '').trim().toLowerCase();
+                if (!norm) return;
+                this._excludedAppsSet.add(norm);
+                if (norm.endsWith('.desktop'))
+                    this._excludedAppsSet.add(norm.slice(0, -8));
+            });
+        } catch (_) {}
+    }
+
+    _addExcludedApp(rawId) {
+        const clean = String(rawId ?? '').trim();
+        if (!clean || !this._settings) return;
+        const cur = this._settings.get_strv('excluded-apps') ?? [];
+        const low = clean.toLowerCase();
+        if (cur.some(x => x.trim().toLowerCase() === low)) return;
+        this._settings.set_strv('excluded-apps', [...cur, clean]);
+    }
+
+    _removeExcludedApp(rawId) {
+        const clean = String(rawId ?? '').trim().toLowerCase();
+        if (!clean || !this._settings) return;
+        const cur = this._settings.get_strv('excluded-apps') ?? [];
+        const next = cur.filter(x => x.trim().toLowerCase() !== clean);
+        if (next.length !== cur.length)
+            this._settings.set_strv('excluded-apps', next);
+    }
+
+    _isExcludedWindow(win) {
+        if (!win) return false;
+        // Auto-exclude floating Picture-in-Picture windows so video overlays stay on stage
+        if (win.is_above?.()) {
+            const title = (win.get_title?.() ?? '').trim();
+            if (/^(picture[- ]in[- ]picture|画中画)$/i.test(title))
+                return true;
+        }
+        if (!this._excludedAppsSet || this._excludedAppsSet.size === 0) return false;
+
+        const candidates = [];
+        const app = Shell.WindowTracker.get_default().get_window_app(win);
+        const appId = app?.get_id?.();
+        if (appId) {
+            const low = appId.toLowerCase();
+            candidates.push(low);
+            if (low.endsWith('.desktop')) candidates.push(low.slice(0, -8));
+        }
+        const wmClass = win.get_wm_class?.();
+        if (wmClass) candidates.push(wmClass.toLowerCase());
+        const wmInst = win.get_wm_class_instance?.();
+        if (wmInst) candidates.push(wmInst.toLowerCase());
+        const gtkId = win.get_gtk_application_id?.();
+        if (gtkId) candidates.push(gtkId.toLowerCase());
+
+        return candidates.some(c => this._excludedAppsSet.has(c));
+    }
+
+    _releaseNewlyExcludedWindows() {
+        const ws = global.workspace_manager.get_active_workspace();
+        if (!ws) return;
+        const toRelease = ws.list_windows().filter(w =>
+            w.get_compositor_private() && this._isExcludedWindow(w) &&
+            (this._stageParkedWins.has(w) || w.minimized)
+        );
+        if (toRelease.length === 0) return;
+
+        this._externalSwitchGuard = true;
+        toRelease.forEach(w => {
+            this._stageParkedWins.delete(w);
+            if (w.minimized) {
+                this._silentUnminimize.add(w);
+                w.unminimize();
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+                    this._silentUnminimize?.delete(w);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            w.raise();
+        });
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+            this._externalSwitchGuard = false;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // ── Quick Settings Master Toggle (GNOME Control Center) ──────────────────
+
+    _setupQuickSettings() {
+        this._teardownQuickSettings();
+        if (!this._showQuickToggle || !this._settings) return;
+        try {
+            const qs = Main.panel?.statusArea?.quickSettings;
+            if (!qs || typeof qs.addExternalIndicator !== 'function') return;
+            this._qsIndicator = new StageManagerIndicator(this._settings);
+            qs.addExternalIndicator(this._qsIndicator);
+            this._updateQuickSettingsSubtitle();
+        } catch (e) {
+            console.error('[nexstage] failed to setup Quick Settings toggle:', e.message);
+        }
+    }
+
+    _teardownQuickSettings() {
+        if (this._qsIndicator) {
+            try { this._qsIndicator.destroy(); } catch (_) {}
+            this._qsIndicator = null;
+        }
+    }
+
+    _updateQuickSettingsSubtitle() {
+        const toggle = this._qsIndicator?.toggle;
+        if (!toggle) return;
+        if (!this._stageEnabled) {
+            toggle.setSubtitleText('已暂停');
+            return;
+        }
+        const n = this._groups?.length ?? 0;
+        toggle.setSubtitleText(n > 0 ? `${n} 个后台分组` : null);
+    }
+
+    _setStageManagerEnabled(enabled) {
+        const next = Boolean(enabled);
+        if (this._stageEnabled === next) {
+            this._updateQuickSettingsSubtitle();
+            return;
+        }
+        this._stageEnabled = next;
+
+        if (!next) {
+            // Pause Stage Manager cleanly without disabling the extension
+            this._cancelDrag();
+            this._hideTooltip(true);
+            this._closeContextMenu();
+            this._clearDesktopRevealState(false);
+            this._cancelAllStageAnims();
+            this._isSwitching = false;
+            this._manualFadeGuard = false;
+            this._persistMode = false;
+            if (this._switchRefreshTo) { GLib.source_remove(this._switchRefreshTo); this._switchRefreshTo = null; }
+            if (this._persistCheckTo)  { GLib.source_remove(this._persistCheckTo);  this._persistCheckTo  = null; }
+            if (this._refreshTo)       { GLib.source_remove(this._refreshTo);       this._refreshTo       = null; }
+
+            // Restore all Stage-parked windows smoothly back onto desktop without Magic Lamp storm
+            const focused = global.display.get_focus_window();
+            const parked = [...this._stageParkedWins].filter(w => w?.get_compositor_private?.());
+            this._stageParkedWins.clear();
+            this._runtimeMergeMap.clear();
+
+            if (parked.length > 0) {
+                this._externalSwitchGuard = true;
+                parked.forEach(w => {
+                    if (w.minimized) {
+                        this._silentUnminimize.add(w);
+                        w.unminimize();
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 450, () => {
+                            this._silentUnminimize?.delete(w);
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    }
+                });
+                if (focused && !focused.minimized && focused.get_compositor_private()) {
+                    try { focused.raise(); focused.activate(global.get_current_time()); } catch (_) {}
+                }
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 160, () => {
+                    this._externalSwitchGuard = false;
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+
+            if (this._isVisible) this._hidePanel();
+            this._removeEdgeBarrier();
+            this._teardownReserveSpace();
+            this._restoreUnredirect();
+            this._updateQuickSettingsSubtitle();
+            return;
+        }
+
+        // Re-enable Stage Manager
+        this._setupEdgeTrigger();
+        this._setupReserveSpace();
+        this._updateQuickSettingsSubtitle();
+
+        // In focus mode, gently park non-focused manageable windows into sidebar like macOS Control Center toggle
+        const ws = global.workspace_manager.get_active_workspace();
+        if (this._activateMode === 'focus' && ws && !Main.overview.visible) {
+            const visibleWins = ws.list_windows().filter(w => !w.minimized && this._isStageManageableWindow(w));
+            let focused = global.display.get_focus_window();
+            if (!focused || !visibleWins.includes(focused))
+                focused = visibleWins[0] ?? null;
+            if (focused && visibleWins.length > 1) {
+                const targetGroup = this._getGroupForWindow(focused, ws);
+                if (targetGroup && targetGroup.windows.length > 0) {
+                    const parked = this._parkOtherWindowsToSidebar(new Set(targetGroup.windows), ws, focused);
+                    if (parked) return;
+                }
+            }
+        }
+        this._refresh(true);
+        this._schedulePersistenceCheck(120);
     }
 
     _mapSpeed(val) {
@@ -859,8 +1107,8 @@ export default class StageArc extends Extension {
             this._pressureBarrier._reset();
         this._pressureBarrier._isTriggered = false;
 
-        // Only arm the barrier while panel is hidden
-        if (this._isVisible) return;
+        // Only arm the barrier while panel is hidden and Stage Manager is enabled
+        if (this._isVisible || !this._stageEnabled) return;
 
         const mon = this._monitor;
         const g = this._geo;
@@ -974,7 +1222,7 @@ export default class StageArc extends Extension {
 
     _setupReserveSpace() {
         this._teardownReserveSpace();
-        if (!this._reserveSpace) return;
+        if (!this._reserveSpace || !this._stageEnabled) return;
 
         this._reserveSigs = [];
 
@@ -1012,7 +1260,7 @@ export default class StageArc extends Extension {
     }
 
     _adjustWindowForReserve(win) {
-        if (!this._reserveSpace) return;
+        if (!this._reserveSpace || !this._stageEnabled) return;
         if (!win || win.skip_taskbar || win.is_attached_dialog()) return;
         if (this._adjustingReserveSet.has(win)) return; // prevent re-entry per window
         if (win.is_fullscreen()) return;
@@ -1110,9 +1358,14 @@ export default class StageArc extends Extension {
         const focusedWin = global.display.get_focus_window();
         const focusedApp = focusedWin ? Shell.WindowTracker.get_default().get_window_app(focusedWin) : null;
         const focusedAppId = focusedApp ? focusedApp.get_id() : '';
+        // Only include focusedAppId in render signature when that app is actually represented
+        // in the visible sidebar cards (avoids full destroy/rebuild on Dock clicks or foreground close)
+        const activeCardKey = (this._highlightActive && focusedAppId && this._groups.some(g => g.appIds.includes(focusedAppId)))
+            ? focusedAppId
+            : '';
         const scheme = this._interfaceSettings?.get_string('color-scheme') ?? '';
         const groupsSig = this._groups.map(g => `${g.key}:${g.windows.map(w => w.get_id()).join(',')}`).join('|');
-        return `${this._layoutMode}#${this._pos}#${this._hideActiveGroup}#${scheme}#${focusedAppId}#${groupsSig}`;
+        return `${this._layoutMode}#${this._pos}#${this._hideActiveGroup}#${scheme}#${activeCardKey}#${groupsSig}`;
     }
 
     _destroyUI() {
@@ -1386,11 +1639,12 @@ export default class StageArc extends Extension {
         if (win.skip_taskbar) return false;
         if (this._isDesktopWindow(win)) return false;
         if (this._isPortalOrDialogWindow(win)) return false;
+        if (this._isExcludedWindow(win)) return false;
         return true;
     }
 
     _handleWindowDemandsAttention(win) {
-        if (!win || !this._interceptSystemSwitch || this._activateMode !== 'focus') return;
+        if (!this._stageEnabled || !win || !this._interceptSystemSwitch || this._activateMode !== 'focus') return;
         if (Main.overview.visible || Main.overview.animationInProgress || this._isSwitching) return;
         if (!this._isStageManageableWindow(win)) return;
         // Wake minimized / Stage-parked windows activated via single-instance shortcuts (e.g. Super+E for Files)
@@ -1515,12 +1769,84 @@ export default class StageArc extends Extension {
             win.raise();
         });
 
-        (focusWin ?? sourceGroup.windows[0])?.activate(global.get_current_time());
+        const targetWin = focusWin ?? sourceGroup.windows[0];
+        targetWin?.activate(global.get_current_time());
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
             this._externalSwitchGuard = false;
             return GLib.SOURCE_REMOVE;
         });
-        this._scheduleSwitchSettle(Math.max(160, Math.round(220 * this._animSpeed)));
+        const settleMs = Math.max(160, Math.round(220 * this._animSpeed));
+        this._scheduleSwitchSettle(settleMs);
+
+        if (this._autoArrangeMerged && activeWin && targetWin && activeWin !== targetWin) {
+            const arrangeDelay = Math.max(260, Math.round(330 * this._animSpeed));
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, arrangeDelay, () => {
+                if (this._stageEnabled && !this._isSwitching)
+                    this._maybeAutoArrangeMerged(activeWin, targetWin);
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _maybeAutoArrangeMerged(winA, winB) {
+        if (!this._autoArrangeMerged || !winA || !winB || winA === winB) return;
+        if (!winA.get_compositor_private?.() || !winB.get_compositor_private?.()) return;
+        if (winA.minimized || winB.minimized) return;
+        if (winA.is_fullscreen?.() || winB.is_fullscreen?.()) return;
+        if (winA.maximized_horizontally || winA.maximized_vertically) return;
+        if (winB.maximized_horizontally || winB.maximized_vertically) return;
+
+        const rA = winA.get_frame_rect();
+        const rB = winB.get_frame_rect();
+        if (rA.width < 100 || rA.height < 80 || rB.width < 100 || rB.height < 80) return;
+
+        // Only arrange when the two windows heavily overlap (>= 65% of the smaller window's area)
+        const ix1 = Math.max(rA.x, rB.x);
+        const iy1 = Math.max(rA.y, rB.y);
+        const ix2 = Math.min(rA.x + rA.width, rB.x + rB.width);
+        const iy2 = Math.min(rA.y + rA.height, rB.y + rB.height);
+        const interArea = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+        const minArea = Math.max(1, Math.min(rA.width * rA.height, rB.width * rB.height));
+        if (interArea / minArea < 0.65) return;
+
+        const wa = this._getWorkArea();
+        if (!wa) return;
+
+        const pad = 12;
+        const gap = 12;
+        let availX = wa.x + pad;
+        let availY = wa.y + pad;
+        let availW = wa.width - pad * 2;
+        let availH = wa.height - pad * 2;
+
+        if (this._persistEnabled && this._pos === 'left') {
+            const clear = this._panelSize + 8;
+            availX = wa.x + clear;
+            availW = Math.max(360, wa.width - clear - pad);
+        } else if (this._persistEnabled && this._pos === 'right') {
+            const clear = this._panelSize + 8;
+            availW = Math.max(360, wa.width - clear - pad);
+        } else if (this._persistEnabled && this._pos === 'bottom') {
+            availH = Math.max(300, wa.height - this._panelSize - pad - 8);
+        }
+
+        const canResizeA = typeof winA.allows_resize === 'function' ? winA.allows_resize() : true;
+        const canResizeB = typeof winB.allows_resize === 'function' ? winB.allows_resize() : true;
+
+        if (availW >= 880 && canResizeA && canResizeB) {
+            const halfW = Math.floor((availW - gap) / 2);
+            const hA = Math.min(availH, Math.max(Math.round(availH * 0.82), rA.height));
+            const hB = Math.min(availH, Math.max(Math.round(availH * 0.82), rB.height));
+            const yA = availY + Math.round((availH - hA) / 2);
+            const yB = availY + Math.round((availH - hB) / 2);
+            try { winA.move_resize_frame(false, availX, yA, halfW, hA); } catch (_) {}
+            try { winB.move_resize_frame(false, availX + halfW + gap, yB, halfW, hB); } catch (_) {}
+        } else {
+            // Gentle macOS-style cascade offset when screen is narrow or a window is fixed-size
+            const targetX = Math.min(availX + Math.max(0, availW - rB.width), Math.max(availX, rA.x + 42));
+            const targetY = Math.min(availY + Math.max(0, availH - rB.height), Math.max(availY, rA.y + 32));
+            try { winB.move_frame(false, Math.round(targetX), Math.round(targetY)); } catch (_) {}
+        }
     }
 
     // ── Drag window from merged stage back to sidebar to unmerge ──────────────
@@ -1642,6 +1968,7 @@ export default class StageArc extends Extension {
     _installDragUnmerge() {
         this._teardownDragUnmerge();
         this._grabBeginSig = global.display.connect('grab-op-begin', (_d, win, op) => {
+            if (!this._stageEnabled) return;
             this._unmergeDragWin = null;
             this._unmergeDragAppId = null;
             this._hideUnmergeDropIndicator(false);
@@ -2022,7 +2349,7 @@ export default class StageArc extends Extension {
     _installDesktopClick() {
         this._teardownDesktopClick();
         this._desktopClickSig = global.stage.connect('captured-event', (_stage, event) => {
-            if (!this._clickDesktopToReveal || this._activateMode !== 'focus')
+            if (!this._stageEnabled || !this._clickDesktopToReveal || this._activateMode !== 'focus')
                 return Clutter.EVENT_PROPAGATE;
 
             // Mouse clicks on Wayland DING are handled reliably via notify::focus-window + _pollId;
@@ -2202,16 +2529,24 @@ export default class StageArc extends Extension {
     // ── Keybindings ───────────────────────────────────────────────────────────
 
     _setupKeybindings() {
+        this._bindKey('keybinding-toggle-stage-manager', () => {
+            if (!this._settings) return;
+            this._settings.set_boolean('stage-manager-enabled', !this._stageEnabled);
+        });
         this._bindKey('keybinding-toggle', () => {
+            if (!this._stageEnabled) return;
             this._isVisible ? this._hidePanel() : this._showPanel();
         });
         this._bindKey('keybinding-next', () => {
+            if (!this._stageEnabled) return;
             this._scrollTo(Math.round(this._offset) + 1);
         });
         this._bindKey('keybinding-prev', () => {
+            if (!this._stageEnabled) return;
             this._scrollTo(Math.round(this._offset) - 1);
         });
         this._bindKey('keybinding-activate', () => {
+            if (!this._stageEnabled) return;
             const idx = Math.round(this._offset);
             if (this._groups[idx]) {
                 if (!this._isVisible) this._showPanel();
@@ -2219,6 +2554,7 @@ export default class StageArc extends Extension {
             }
         });
         this._bindKey('keybinding-close', () => {
+            if (!this._stageEnabled) return;
             const idx = Math.round(this._offset);
             const grp = this._groups[idx];
             if (grp?.windows[0]) {
@@ -2308,7 +2644,7 @@ export default class StageArc extends Extension {
         // Always clean up tooltip and context menu on refresh
         this._hideTooltip();
         if (this._tooltipTimer) { GLib.source_remove(this._tooltipTimer); this._tooltipTimer = null; }
-        if (this._contextMenu) { this._contextMenu.destroy(); this._contextMenu = null; }
+        this._closeContextMenu();
 
         if (this._refreshTo) { GLib.source_remove(this._refreshTo); this._refreshTo = null; }
         // Do not allocate Clutter.Clones or DeformEffects while hidden
@@ -2322,9 +2658,22 @@ export default class StageArc extends Extension {
             const sig = this._computeRenderSig();
             if (!force && sig === this._lastRenderSig && this._containers.length > 0)
                 return GLib.SOURCE_REMOVE;
+            if (!this._prevCardScreenY)
+                this._captureCardPositions();
             this._redraw();
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _captureCardPositions() {
+        if (!this._isVisible || this._layoutMode !== 'vertical' || this._containers.length === 0) return;
+        const prevMap = new Map();
+        const panelY = this._panel?.y ?? 0;
+        this._containers.forEach(c => {
+            if (c._groupRef?.key && !c._nexDisposed)
+                prevMap.set(c._groupRef.key, panelY + (c._baseY ?? c.y));
+        });
+        if (prevMap.size > 0) this._prevCardScreenY = prevMap;
     }
 
     _buildGroups() {
@@ -2469,6 +2818,7 @@ export default class StageArc extends Extension {
                 }
             });
         }
+        this._updateQuickSettingsSubtitle();
     }
 
     _tiltTaper() {
@@ -2859,6 +3209,10 @@ export default class StageArc extends Extension {
 
     _redrawVertical() {
         if (!this._panel || !this._isVisible) return;
+        const prevKeys = new Set();
+        this._containers.forEach(c => {
+            if (c._groupRef?.key) prevKeys.add(c._groupRef.key);
+        });
         // Cancel any pending fan/close timers before destroying children
         this._clearContainers();
         this._panel.destroy_all_children();
@@ -2919,6 +3273,7 @@ export default class StageArc extends Extension {
             // Prepare initial off-screen / previous-Y geometry BEFORE mapping; actual ease() MUST run
             // AFTER this._panel.add_child(container) so Clutter maps the actor and does not skip transitions!
             let pendingAnim = null;
+            const isJustLanded = group.windows.some(w => this._justLandedWinIds?.has(w.get_id()));
             const shouldSlideIn = group.windows.some(w => this._manualFadeInWinIds?.has(w.get_id()));
             if (shouldSlideIn) {
                 group.windows.forEach(w => this._manualFadeInWinIds?.delete(w.get_id()));
@@ -2933,6 +3288,9 @@ export default class StageArc extends Extension {
                     container.set_y(startLocalY);
                     pendingAnim = { type: 'shiftY', targetY: posY };
                 }
+            } else if (prevKeys.size > 0 && !prevKeys.has(group.key) && !isJustLanded) {
+                container.opacity = 0;
+                pendingAnim = { type: 'fadeIn' };
             }
 
             container._baseX       = posX;
@@ -3131,8 +3489,14 @@ export default class StageArc extends Extension {
             } else if (pendingAnim?.type === 'shiftY') {
                 container.ease({
                     y: pendingAnim.targetY,
-                    duration: Math.max(180, Math.round(240 * this._animSpeed)),
-                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                    duration: Math.max(190, Math.round(250 * this._animSpeed)),
+                    mode: Clutter.AnimationMode.EASE_OUT_QUART,
+                });
+            } else if (pendingAnim?.type === 'fadeIn') {
+                container.ease({
+                    opacity: 255,
+                    duration: Math.max(140, Math.round(180 * this._animSpeed)),
+                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                 });
             }
         });
@@ -3458,14 +3822,52 @@ export default class StageArc extends Extension {
             card.add_child(closeBtn);
             grid._closeBtns.push(closeBtn);
 
-            // Show/hide close button on card hover (respects setting)
+            // Show/hide close button and fanned sub-card precision highlight on hover
+            card.set_pivot_point(0.5, 0.5);
             card.connect('notify::hover', () => {
-                if (!this._showCloseBtn) return;
-                closeBtn.ease({
-                    opacity: card.hover ? 255 : 0,
-                    duration: 150,
-                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                });
+                if (this._showCloseBtn) {
+                    closeBtn.ease({
+                        opacity: card.hover ? 255 : 0,
+                        duration: 150,
+                        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                    });
+                }
+                if (!grid._fanned || this._isSwitching) return;
+                if (card.hover) {
+                    grid._cards.forEach((entry, ci) => {
+                        const isHoveredSub = ci === idx;
+                        entry.card._setHovered?.(isHoveredSub);
+                        entry.card.ease({
+                            scale_x: isHoveredSub ? 1.04 : 0.98,
+                            scale_y: isHoveredSub ? 1.04 : 0.98,
+                            duration: 140,
+                            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                        });
+                        entry.dim?.ease({
+                            opacity: isHoveredSub ? 0 : 75,
+                            duration: 140,
+                            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                        });
+                    });
+                    if (this._showTooltipEnabled) {
+                        if (this._tooltipTimer) { GLib.source_remove(this._tooltipTimer); this._tooltipTimer = null; }
+                        this._showTooltip(card, group, win);
+                    }
+                } else if (!grid._cards.some(e => e.card.hover)) {
+                    grid._cards.forEach(entry => {
+                        entry.card._setHovered?.(false);
+                        entry.card.ease({
+                            scale_x: 1.0, scale_y: 1.0,
+                            duration: 140,
+                            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                        });
+                        entry.dim?.ease({
+                            opacity: 0,
+                            duration: 140,
+                            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                        });
+                    });
+                }
             });
 
             const dim = new St.Widget({
@@ -3532,10 +3934,10 @@ export default class StageArc extends Extension {
 
     // ── Tooltip ──────────────────────────────────────────────────────────────
 
-    _showTooltip(container, group) {
+    _showTooltip(anchor, group, specificWin = null) {
         this._hideTooltip();
 
-        const win = group.windows[0];
+        const win = specificWin ?? group.windows[0];
         const title = win?.get_title?.() || group.app.get_name() || '';
         if (!title) return;
 
@@ -3552,18 +3954,21 @@ export default class StageArc extends Extension {
         });
         tooltip.opacity = 0;
 
-        // Position tooltip next to the container (side-aware)
-        const [x, y] = container.get_transformed_position();
+        // Position tooltip next to the anchor (container or fanned sub-card)
+        const [x, y] = anchor.get_transformed_position();
+        const [aw, ah] = anchor.get_transformed_size();
+        const anchorW = aw > 0 ? aw : anchor.width;
+        const anchorH = ah > 0 ? ah : anchor.height;
         let tooltipX, tooltipY;
         if (this._pos === 'right') {
             tooltipX = Math.max(8, x - 180);
-            tooltipY = y + container.height / 2 - 14;
+            tooltipY = y + anchorH / 2 - 14;
         } else if (this._pos === 'bottom') {
             tooltipX = x + 8;
             tooltipY = Math.max(8, y - 36);
         } else {
-            tooltipX = x + container.width + 8;
-            tooltipY = y + container.height / 2 - 14;
+            tooltipX = x + anchorW + 8;
+            tooltipY = y + anchorH / 2 - 14;
         }
         tooltip.set_position(tooltipX, tooltipY);
 
@@ -3596,13 +4001,17 @@ export default class StageArc extends Extension {
         grid._cards.forEach(({ card, dim, icon, iconBaseX, iconBaseY, baseX, baseY }) => {
             const px = baseX ?? 0;
             const py = baseY ?? 0;
+            card._setHovered?.(false);
             if (animate) {
-                card.ease({ x: px, y: py, rotation_angle_z: 0, opacity: 255,
+                card.ease({ x: px, y: py, scale_x: 1.0, scale_y: 1.0, rotation_angle_z: 0, opacity: 255,
                     duration: 240, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+                dim?.ease({ opacity: 0, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
             } else {
                 card.set_position(px, py);
+                card.set_scale(1.0, 1.0);
                 card.set_rotation_angle(Clutter.RotateAxis.Z_AXIS, 0);
                 card.opacity = 255;
+                if (dim) dim.opacity = 0;
             }
             dim.set_position(px, py);
 
@@ -3634,9 +4043,10 @@ export default class StageArc extends Extension {
         grid._cards.forEach(({ card, dim, icon, cW, cH }, i) => {
             const dx = isBottom ? i * step : 0;
             const dy = isBottom ? 0         : i * step;
-            card.ease({ x: dx, y: dy, rotation_angle_z: 0, opacity: 255,
+            card.ease({ x: dx, y: dy, scale_x: 1.0, scale_y: 1.0, rotation_angle_z: 0, opacity: 255,
                 duration: 280, mode: Clutter.AnimationMode.EASE_OUT_BACK });
             dim.set_position(dx, dy);
+            dim.ease({ opacity: 0, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
 
             if (icon && sz) {
                 // Icon goes to bottom-left corner of its card (relative to container)
@@ -3662,125 +4072,216 @@ export default class StageArc extends Extension {
 
     // ── Context Menu ─────────────────────────────────────────────────────────
 
-    _showContextMenu(group, px, py) {
-        if (this._contextMenu) {
-            this._contextMenu.destroy();
-            this._contextMenu = null;
+    _closeContextMenu(resumeHide = false) {
+        if (this._contextMenuClickId) {
+            try { global.stage.disconnect(this._contextMenuClickId); } catch (_) {}
+            this._contextMenuClickId = null;
         }
+        if (this._contextMenuKeyId) {
+            try { global.stage.disconnect(this._contextMenuKeyId); } catch (_) {}
+            this._contextMenuKeyId = null;
+        }
+        if (this._contextMenu) {
+            try { this._contextMenu.destroy(); } catch (_) {}
+            this._contextMenu = null;
+            if (resumeHide && this._isVisible && !this._dragging && !this._panel?.hover)
+                this._startHide();
+        }
+    }
+
+    _showContextMenu(group, px, py) {
+        this._closeContextMenu();
+        this._cancelHide();
+        this._hideTooltip(true);
 
         const win = group.windows[0];
         if (!win) return;
 
+        const theme = this._cardTheme();
+        const isDark = theme.isDark;
+        const menuBg = isDark ? 'rgba(30, 30, 34, 0.94)' : 'rgba(248, 248, 250, 0.96)';
+        const menuBorder = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.12)';
+        const textColor = isDark ? 'rgba(255, 255, 255, 0.92)' : 'rgba(24, 24, 28, 0.92)';
+        const dangerColor = isDark ? 'rgba(255, 118, 112, 0.95)' : 'rgba(205, 42, 36, 0.95)';
+        const hoverBg = isDark ? 'rgba(110, 168, 255, 0.26)' : 'rgba(53, 132, 228, 0.14)';
+        const sepColor = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.08)';
+
         const menu = new St.BoxLayout({
             vertical: true,
             reactive: true,
-            style: 'background-color: rgba(30, 30, 34, 0.92); '
+            style: `background-color: ${menuBg}; `
                  + 'border-radius: 12px; '
-                 + 'padding: 6px 0; '
-                 + 'box-shadow: 0 6px 20px rgba(0,0,0,0.5); '
-                 + 'border: 1px solid rgba(255,255,255,0.1);',
+                 + 'padding: 6px; '
+                 + 'min-width: 196px; '
+                 + 'box-shadow: 0 8px 28px rgba(0,0,0,0.42); '
+                 + `border: 1px solid ${menuBorder};`,
         });
 
+        const ws = global.workspace_manager.get_active_workspace();
+        const tracker = Shell.WindowTracker.get_default();
+        const activeStageWin = ws?.list_windows().find(w =>
+            !w.minimized && this._isStageManageableWindow(w)
+        ) ?? null;
+        const activeStageAppId = activeStageWin ? tracker.get_window_app(activeStageWin)?.get_id?.() : null;
+        const canMergeIntoStage = Boolean(
+            activeStageAppId && !group.appIds.includes(activeStageAppId)
+        );
+
         const items = [
-            { label: win.minimized ? '取消最小化' : '最小化', action: () => {
-                if (win.minimized) { win.unminimize(); win.activate(global.get_current_time()); }
-                else win.minimize();
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => { this._refresh(); return GLib.SOURCE_REMOVE; });
-            }},
-            { label: win.is_above() ? '取消置顶' : '总是置顶', action: () => {
-                if (win.is_above()) win.unmake_above();
-                else win.make_above();
-                this._refresh();
-            }},
-            { label: '关闭窗口', action: () => {
-                win.delete(global.get_current_time());
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { this._refresh(); return GLib.SOURCE_REMOVE; });
+            { label: '切换到此组', action: () => {
+                this._activateGroup(group, win);
             }},
         ];
 
-        // Multi-window options
-        if (group.windows.length > 1) {
-            const allMinimized = group.windows.every(w => w.minimized);
-            items.push({ label: allMinimized ? '全部取消最小化' : '全部最小化', action: () => {
-                if (allMinimized) {
-                    group.windows.forEach(w => { w.unminimize(); w.raise(); });
-                    group.windows[0]?.activate(global.get_current_time());
-                } else {
-                    group.windows.forEach(w => w.minimize());
-                }
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => { this._refresh(); return GLib.SOURCE_REMOVE; });
-            }});
-            items.push({ label: `关闭全部 (${group.windows.length})`, action: () => {
-                group.windows.forEach(w => w.delete(global.get_current_time()));
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { this._refresh(); return GLib.SOURCE_REMOVE; });
+        if (canMergeIntoStage) {
+            items.push({ label: '加入当前舞台（合组）', action: () => {
+                this._mergeIntoActive(group, win);
             }});
         }
 
-        // Add ungroup option if merged
         if (group.appIds.length > 1) {
-            items.push({ label: '取消应用分组', action: () => {
+            items.push({ label: '拆散此合组', action: () => {
+                this._captureCardPositions?.();
                 group.appIds.forEach(id => this._unmergeApp(id));
-                this._refresh();
+                this._refresh(true);
             }});
         }
 
-        items.forEach(({ label, action }) => {
+        items.push({ separator: true });
+
+        items.push({ label: win.is_above() ? '取消窗口置顶' : '始终置顶', action: () => {
+            if (win.is_above()) win.unmake_above();
+            else win.make_above();
+            this._refresh();
+        }});
+
+        const isSticky = win.is_on_all_workspaces?.() ?? false;
+        items.push({ label: isSticky ? '仅在当前工作区显示' : '在所有工作区显示', action: () => {
+            group.windows.forEach(w => {
+                try {
+                    if (isSticky) w.unstick();
+                    else w.stick();
+                } catch (_) {}
+            });
+            this._refresh();
+        }});
+
+        const nWs = global.workspace_manager.n_workspaces ?? 1;
+        if (nWs > 1 && !isSticky) {
+            const curWsIdx = ws?.index?.() ?? 0;
+            const nextWsIdx = (curWsIdx + 1) % nWs;
+            items.push({ label: `移至工作区 ${nextWsIdx + 1}`, action: () => {
+                this._captureCardPositions?.();
+                const targetWs = global.workspace_manager.get_workspace_by_index(nextWsIdx);
+                if (targetWs) {
+                    group.windows.forEach(w => {
+                        this._stageParkedWins.delete(w);
+                        try { w.change_workspace(targetWs); } catch (_) {}
+                    });
+                    this._refresh(true);
+                }
+            }});
+        }
+
+        const primaryAppId = group.app?.get_id?.() ?? group.appIds?.[0] ?? null;
+        if (primaryAppId) {
+            items.push({ label: '排除此应用（始终留在舞台）', action: () => {
+                this._captureCardPositions?.();
+                this._addExcludedApp(primaryAppId);
+            }});
+        }
+
+        items.push({ separator: true });
+
+        if (group.windows.length > 1) {
+            items.push({ label: '关闭首个窗口', danger: true, action: () => {
+                this._captureCardPositions?.();
+                win.delete(global.get_current_time());
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 280, () => { this._refresh(true); return GLib.SOURCE_REMOVE; });
+            }});
+            items.push({ label: `关闭组内全部 (${group.windows.length})`, danger: true, action: () => {
+                this._captureCardPositions?.();
+                group.windows.forEach(w => w.delete(global.get_current_time()));
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 280, () => { this._refresh(true); return GLib.SOURCE_REMOVE; });
+            }});
+        } else {
+            items.push({ label: '关闭窗口', danger: true, action: () => {
+                this._captureCardPositions?.();
+                win.delete(global.get_current_time());
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 280, () => { this._refresh(true); return GLib.SOURCE_REMOVE; });
+            }});
+        }
+
+        items.push({ separator: true });
+        items.push({ label: '台前调度设置…', action: () => {
+            try { this.openPreferences(); } catch (e) {
+                console.error('[nexstage] openPreferences failed:', e.message);
+            }
+        }});
+
+        const baseItemStyle = 'padding: 7px 12px; border-radius: 7px; text-align: left;';
+        items.forEach(entry => {
+            if (entry.separator) {
+                menu.add_child(new St.Widget({
+                    height: 1,
+                    x_expand: true,
+                    style: `background-color: ${sepColor}; margin: 4px 8px;`,
+                }));
+                return;
+            }
             const item = new St.Button({
                 reactive: true,
                 track_hover: true,
                 x_expand: true,
-                style: 'padding: 8px 16px; '
-                     + 'border-radius: 0; '
-                     + 'text-align: left;',
+                style: baseItemStyle,
             });
             item.set_child(new St.Label({
-                text: label,
-                style: 'color: rgba(255,255,255,0.9); font-size: 13px;',
+                text: entry.label,
+                style: `color: ${entry.danger ? dangerColor : textColor}; font-size: 13px;`,
             }));
             item.connect('enter-event', () => {
-                item.style = 'padding: 8px 16px; border-radius: 0; '
-                           + 'background-color: rgba(100,160,255,0.3);';
+                item.style = `${baseItemStyle} background-color: ${hoverBg};`;
             });
             item.connect('leave-event', () => {
-                item.style = 'padding: 8px 16px; border-radius: 0; text-align: left;';
+                item.style = baseItemStyle;
             });
             item.connect('clicked', () => {
-                // Disconnect outside-click handler, close menu, run action
-                if (this._contextMenuClickId) {
-                    try { global.stage.disconnect(this._contextMenuClickId); } catch (_) {}
-                    this._contextMenuClickId = null;
-                }
-                if (this._contextMenu) {
-                    this._contextMenu.destroy();
-                    this._contextMenu = null;
-                }
-                action();
+                this._closeContextMenu();
+                entry.action();
             });
             menu.add_child(item);
         });
 
-        menu.set_position(px, py);
         Main.uiGroup.add_child(menu);
         this._contextMenu = menu;
 
-        // Auto-close on click outside (but not on the menu itself)
-        const clickId = global.stage.connect('button-press-event', (_s, event) => {
+        // Clamp position inside current monitor so menu never clips off screen bottom/right
+        const mon = this._monitor ?? Main.layoutManager.primaryMonitor;
+        const [, natW] = menu.get_preferred_width(-1);
+        const [, natH] = menu.get_preferred_height(-1);
+        const margin = 8;
+        const clampedX = Math.max(mon.x + margin, Math.min(Math.round(px) + 4, mon.x + mon.width - natW - margin));
+        const clampedY = Math.max(mon.y + margin, Math.min(Math.round(py) + 4, mon.y + mon.height - natH - margin));
+        menu.set_position(clampedX, clampedY);
+
+        // Auto-close on click outside (captured-event so clicks anywhere dismiss cleanly)
+        this._contextMenuClickId = global.stage.connect('captured-event', (_s, event) => {
+            const type = event.type();
+            if (type === Clutter.EventType.KEY_PRESS) {
+                if (event.get_key_symbol() === Clutter.KEY_Escape) {
+                    this._closeContextMenu(true);
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            }
+            if (type !== Clutter.EventType.BUTTON_PRESS) return Clutter.EVENT_PROPAGATE;
             const [ex, ey] = event.get_coords();
             const [mx, my] = menu.get_transformed_position();
-            const mw = menu.width;
-            const mh = menu.height;
-            // If click is inside menu, let the menu items handle it
-            if (ex >= mx && ex <= mx + mw && ey >= my && ey <= my + mh)
+            if (ex >= mx && ex <= mx + menu.width && ey >= my && ey <= my + menu.height)
                 return Clutter.EVENT_PROPAGATE;
-            // Click is outside — close menu
-            if (this._contextMenu) {
-                this._contextMenu.destroy();
-                this._contextMenu = null;
-            }
-            global.stage.disconnect(clickId);
+            this._closeContextMenu(true);
             return Clutter.EVENT_PROPAGATE;
         });
-        this._contextMenuClickId = clickId;
     }
 
     // ── Stage Manager sidebar ↔ window transition (bypasses Magic Lamp/Dock) ──
@@ -3891,6 +4392,7 @@ export default class StageArc extends Extension {
             const win = actor?.meta_window;
             if (!win) return;
             if (!this._suppressedMinimize.delete(win)) {
+                if (!this._stageEnabled) return;
                 // Manual minimize ('-' button or Dock click) — Magic Lamp plays into bottom Dock.
                 // Freeze sidebar while MagicLampMinimizeEffect is attached so Clutter.Clone NEVER replays
                 // a miniature Magic Lamp inside the card; once Magic Lamp finishes, slide the card in from the edge!
@@ -3969,6 +4471,15 @@ export default class StageArc extends Extension {
         this._wmUnminAfterSig = global.window_manager.connect_after('unminimize', (_wm, actor) => {
             const win = actor?.meta_window;
             if (!win) return;
+
+            // Silent restore (e.g. pausing Stage Manager or newly excluding an app): strip Magic Lamp & show cleanly
+            if (this._silentUnminimize.delete(win)) {
+                this._stageParkedWins.delete(win);
+                this._stripUnminimizeMagicLamp(actor);
+                actor.show();
+                return;
+            }
+            if (!this._stageEnabled) return;
 
             // Path A: Explicit Stage Manager unminimize (sidebar click / Shift+Click / desktop restore)
             if (this._suppressedUnminimize.has(win)) {
@@ -4096,6 +4607,7 @@ export default class StageArc extends Extension {
         this._pendingMinimizeFinalizers.clear();
         this._suppressedMinimize.clear();
         this._suppressedUnminimize.clear();
+        this._silentUnminimize.clear();
     }
 
     _getFallbackSidebarRect() {
@@ -4681,6 +5193,11 @@ export default class StageArc extends Extension {
     // ── Persistence ───────────────────────────────────────────────────────────
 
     _checkPersistence() {
+        if (!this._stageEnabled) {
+            if (this._isVisible) this._hidePanel();
+            this._persistMode = false;
+            return;
+        }
         if (this._isSwitching || this._manualFadeGuard) return;
         // During desktop-reveal 'hide' mode, keep sidebar tucked off-screen (edge hover still pops it out temporarily)
         if (this._isDesktopRevealActive() && this._desktopRevealSidebarMode === 'hide') {
@@ -4760,6 +5277,7 @@ export default class StageArc extends Extension {
     // ── Show / Hide ───────────────────────────────────────────────────────────
 
     _showPanel(startInPeek = false) {
+        if (!this._stageEnabled) return;
         if (this._isVisible) return;
         if (Main.overview.visible) return;
 
@@ -4848,6 +5366,7 @@ export default class StageArc extends Extension {
     }
 
     _startHide() {
+        if (this._contextMenu) return;
         if (this._isDesktopRevealActive() && this._desktopRevealSidebarMode === 'peek') {
             this._cancelHide();
             this._hideTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._hideDelay, () => {

@@ -173,6 +173,30 @@
       <description>Place the most recently parked window group at the top slot and shift remaining cards down (macOS Stage Manager style)</description>
     </key>
 
+    <key name="stage-manager-enabled" type="b">
+      <default>true</default>
+      <summary>Stage Manager Master Switch</summary>
+      <description>Enable or pause Stage Manager behavior and sidebar without disabling the extension</description>
+    </key>
+
+    <key name="show-quick-settings-toggle" type="b">
+      <default>true</default>
+      <summary>Show Quick Settings Toggle</summary>
+      <description>Add a Stage Manager toggle button inside GNOME Quick Settings (Control Center)</description>
+    </key>
+
+    <key name="excluded-apps" type="as">
+      <default><![CDATA[[]]]></default>
+      <summary>Excluded Applications</summary>
+      <description>List of desktop app IDs or WM_CLASS names kept on stage and excluded from the sidebar</description>
+    </key>
+
+    <key name="auto-arrange-merged" type="b">
+      <default>false</default>
+      <summary>Auto-Arrange Heavily Overlapping Merged Windows</summary>
+      <description>Gently place merged windows side-by-side or offset clear of the sidebar when they heavily overlap</description>
+    </key>
+
     <key name="animation-speed" type="i">
       <default>100</default>
       <range min="50" max="200"/>
@@ -218,6 +242,11 @@
     <key name="keybinding-close" type="as">
       <default><![CDATA[['']]]></default>
       <summary>Close Window</summary>
+    </key>
+    <key name="keybinding-toggle-stage-manager" type="as">
+      <default><![CDATA[['']]]></default>
+      <summary>Toggle Stage Manager On/Off</summary>
+      <description>Global shortcut to pause or resume Stage Manager mode</description>
     </key>
 
   </schema>

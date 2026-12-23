@@ -196,11 +196,20 @@ export default class StageArcPreferences extends ExtensionPreferences {
         switchGroup.add(this._switchRow(settings, 'mru-ordering',
             '按最近使用置顶排序（MRU）', '退回侧栏的旧应用固定飞入顶部第 1 槽位，其余卡片平滑下移'));
 
+        switchGroup.add(this._switchRow(settings, 'auto-arrange-merged',
+            '合组时自动防重叠并排', '将后台应用合入当前舞台时，若两窗口高度重叠，自动在侧栏右侧温和左右并排或错位'));
+
         // ── Panel Behavior ──
         const panelGroup = new Adw.PreferencesGroup({
-            title: '侧栏行为',
+            title: '侧栏与控制中心',
         });
         page.add(panelGroup);
+
+        panelGroup.add(this._switchRow(settings, 'stage-manager-enabled',
+            '启用台前调度', '总开关：关闭后平滑放回所有驻留窗口并暂停侧栏（与控制中心开关同步）'));
+
+        panelGroup.add(this._switchRow(settings, 'show-quick-settings-toggle',
+            '在顶部控制中心显示快捷开关', '在 GNOME 右上角快捷设置面板中添加「台前调度」一键开关'));
 
         panelGroup.add(this._switchRow(settings, 'persistent-mode',
             '常驻显示', '边缘没有窗口遮挡时保持侧栏可见'));
@@ -219,6 +228,71 @@ export default class StageArcPreferences extends ExtensionPreferences {
         panelGroup.add(this._spinRow(settings, 'max-recent-groups',
             '最大分组数量', '侧栏最多显示的最近应用分组数',
             3, 12, 1));
+
+        // ── Excluded Applications ──
+        const excludeGroup = new Adw.PreferencesGroup({
+            title: '排除应用（始终留在舞台）',
+            description: '名单中的应用永不收进侧栏，切组时保持留在舞台（置顶画中画窗口默认自动排除，也可在侧栏右键菜单一键添加）',
+        });
+        page.add(excludeGroup);
+
+        const addRow = new Adw.EntryRow({
+            title: '输入应用 ID 或 WM_CLASS（如 mpv 或 org.gnome.Calculator.desktop）',
+            show_apply_button: true,
+        });
+        const addEntry = () => {
+            const raw = addRow.get_text().trim();
+            if (!raw) return;
+            const cur = settings.get_strv('excluded-apps') ?? [];
+            if (!cur.some(x => x.trim().toLowerCase() === raw.toLowerCase())) {
+                settings.set_strv('excluded-apps', [...cur, raw]);
+            }
+            addRow.set_text('');
+        };
+        addRow.connect('apply', addEntry);
+        addRow.connect('entry-activated', addEntry);
+        excludeGroup.add(addRow);
+
+        let excludedRows = [];
+        const rebuildExcludedRows = () => {
+            excludedRows.forEach(r => {
+                try { excludeGroup.remove(r); } catch (_) {}
+            });
+            excludedRows = [];
+            const list = settings.get_strv('excluded-apps') ?? [];
+            if (list.length === 0) {
+                const emptyRow = new Adw.ActionRow({
+                    title: '暂无手动排除的应用',
+                    subtitle: '可在上方输入应用 ID，或在台前调度侧栏右键卡片选择「排除此应用」',
+                });
+                emptyRow.set_sensitive(false);
+                excludeGroup.add(emptyRow);
+                excludedRows.push(emptyRow);
+                return;
+            }
+            list.forEach(appKey => {
+                const row = new Adw.ActionRow({ title: appKey });
+                const rmBtn = new Gtk.Button({
+                    icon_name: 'user-trash-symbolic',
+                    tooltip_text: '移出排除名单',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat', 'destructive-action'],
+                });
+                rmBtn.connect('clicked', () => {
+                    const cur = settings.get_strv('excluded-apps') ?? [];
+                    settings.set_strv('excluded-apps', cur.filter(x => x !== appKey));
+                });
+                row.add_suffix(rmBtn);
+                excludeGroup.add(row);
+                excludedRows.push(row);
+            });
+        };
+        rebuildExcludedRows();
+        const excludedSigId = settings.connect('changed::excluded-apps', rebuildExcludedRows);
+        window.connect('close-request', () => {
+            try { settings.disconnect(excludedSigId); } catch (_) {}
+            return false;
+        });
 
         // ── Multi-Monitor ──
         const monitorGroup = new Adw.PreferencesGroup({
@@ -287,6 +361,7 @@ export default class StageArcPreferences extends ExtensionPreferences {
         page.add(keysGroup);
 
         [
+            { key: 'keybinding-toggle-stage-manager', title: '开启/暂停台前调度', subtitle: '全局一键切换台前调度总开关（与控制中心按钮同步）' },
             { key: 'keybinding-toggle',   title: '显示/隐藏侧栏',   subtitle: '展开或收起台前调度侧栏' },
             { key: 'keybinding-next',      title: '下一个分组',      subtitle: '向后切换轮盘/列表中的分组' },
             { key: 'keybinding-prev',      title: '上一个分组',      subtitle: '向前切换轮盘/列表中的分组' },

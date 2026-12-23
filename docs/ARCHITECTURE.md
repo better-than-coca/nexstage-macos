@@ -66,16 +66,21 @@ stateDiagram-v2
 
 ## 4. 新增配置项（GSettings Schema）
 
-除继承上游基础配置外，在 `org.gnome.shell.extensions.nexstage` 中新增 6 个行为配置项（可在 `prefs.js`「行为」页独立调整）：
+除继承上游基础配置外，在 `org.gnome.shell.extensions.nexstage` 中新增 11 个行为与快捷键配置项（可在 `prefs.js`「行为」与「快捷键」页独立调整）：
 
 | Key | 作用 |
 | :--- | :--- |
+| `stage-manager-enabled` | 台前调度总开关（与顶部控制中心 `QuickToggle` 双向绑定，暂停时平滑放回驻留窗口并释放边缘触发） |
+| `show-quick-settings-toggle` | 是否在 GNOME 控制中心显示「台前调度」快捷开关 |
 | `hide-active-group` | 侧栏仅显示后台分组（隐藏当前主舞台应用） |
 | `intercept-system-switch` | 系统切换智能分流（Dock / `Alt+Tab` / 新开应用 / `Super+E` 联动，手动最小化保留神灯） |
 | `click-desktop-to-reveal` | 单击空白桌面收起当前舞台，再次单击恢复（兼容 DING / Hanabi 与双击图标保护） |
 | `desktop-reveal-sidebar-mode` | 露出桌面时的侧栏样式：`keep`（保持显示）、`peek`（向边缘半退让，移入滑出）、`hide`（整条滑走隐藏，碰边缘临时呼出） |
 | `nudge-new-windows` | 新开非最大化普通窗若压到侧栏，首次出现时温和居中到右侧剩余区 |
 | `mru-ordering` | 按最近使用顺序将刚退出的组置顶到 Slot 0，其余卡片平滑下移 |
+| `auto-arrange-merged` | 合组时若两扇未最大化窗口重叠率 ≥ 65%，自动在侧栏右侧温和左右并排或错位 |
+| `excluded-apps` | 排除应用列表（`app_id` / `WM_CLASS`），名单内应用及置顶画中画窗始终留在主舞台、永不进侧栏 |
+| `keybinding-toggle-stage-manager` | 全局一键开启/暂停台前调度的快捷键 |
 
 ---
 
