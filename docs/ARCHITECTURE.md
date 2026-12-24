@@ -66,7 +66,7 @@ stateDiagram-v2
 
 ## 4. 新增配置项（GSettings Schema）
 
-除继承上游基础配置外，在 `org.gnome.shell.extensions.nexstage` 中新增 11 个行为与快捷键配置项（可在 `prefs.js`「行为」与「快捷键」页独立调整）：
+除继承上游基础配置外，在 `org.gnome.shell.extensions.nexstage` 中新增 13 个行为与快捷键配置项（可在 `prefs.js`「行为」与「快捷键」页独立调整）：
 
 | Key | 作用 |
 | :--- | :--- |
@@ -80,6 +80,8 @@ stateDiagram-v2
 | `mru-ordering` | 按最近使用顺序将刚退出的组置顶到 Slot 0，其余卡片平滑下移 |
 | `auto-arrange-merged` | 合组时若两扇未最大化窗口重叠率 ≥ 65%，自动在侧栏右侧温和左右并排或错位 |
 | `excluded-apps` | 排除应用列表（`app_id` / `WM_CLASS`），名单内应用及置顶画中画窗始终留在主舞台、永不进侧栏 |
+| `keep-secondary-windows-on-stage` | 二级与联动窗口保持同台总开关（放行 Nautilus 空格预览 Sushi，同进程二级窗与扩展设置窗自动临时合组不踢主窗） |
+| `companion-rules` | 自定义联动规则列表，支持 `主应用 -> 联动应用`（定向同台）或单写 `联动应用`（任意主窗前临时合组同台） |
 | `keybinding-toggle-stage-manager` | 全局一键开启/暂停台前调度的快捷键 |
 
 ---

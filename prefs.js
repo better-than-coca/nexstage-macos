@@ -229,6 +229,88 @@ export default class StageArcPreferences extends ExtensionPreferences {
             '最大分组数量', '侧栏最多显示的最近应用分组数',
             3, 12, 1));
 
+        // ── Secondary / Linked Companion Windows ──
+        const companionGroup = new Adw.PreferencesGroup({
+            title: '二级与联动窗口（打开时不踢走主窗）',
+            description: '默认放行文件管理器空格预览（Sushi）、同进程子窗及扩展设置窗；下方可按需追加自定义规则（切去别的应用时会随主窗一起收纳，关闭后自动解绑）',
+        });
+        page.add(companionGroup);
+
+        companionGroup.add(this._switchRow(settings, 'keep-secondary-windows-on-stage',
+            '二级 / 联动窗口保持与主窗同台', '开启后，预览浮层与联动二级窗口打开时不会把当前主窗口推入侧栏'));
+
+        const addRuleRow = new Adw.EntryRow({
+            title: '输入「主应用 -> 子应用」或单个「子应用 ID」（如 org.gnome.Nautilus -> org.gnome.Loupe）',
+            show_apply_button: true,
+        });
+        addRuleRow.sensitive = settings.get_boolean('keep-secondary-windows-on-stage');
+        const addRuleEntry = () => {
+            const raw = addRuleRow.get_text().trim();
+            if (!raw) return;
+            const cur = settings.get_strv('companion-rules') ?? [];
+            if (!cur.some(x => x.trim().toLowerCase() === raw.toLowerCase())) {
+                settings.set_strv('companion-rules', [...cur, raw]);
+            }
+            addRuleRow.set_text('');
+        };
+        addRuleRow.connect('apply', addRuleEntry);
+        addRuleRow.connect('entry-activated', addRuleEntry);
+        companionGroup.add(addRuleRow);
+
+        let companionRows = [];
+        const rebuildCompanionRows = () => {
+            companionRows.forEach(r => {
+                try { companionGroup.remove(r); } catch (_) {}
+            });
+            companionRows = [];
+            const enabled = settings.get_boolean('keep-secondary-windows-on-stage');
+            const list = settings.get_strv('companion-rules') ?? [];
+            if (list.length === 0) {
+                const emptyRow = new Adw.ActionRow({
+                    title: '暂无自定义联动规则（已启用内置智能识别）',
+                    subtitle: '内置已自动覆盖文件管理器空格预览（Sushi）、同进程二级窗与扩展设置窗',
+                });
+                emptyRow.set_sensitive(false);
+                companionGroup.add(emptyRow);
+                companionRows.push(emptyRow);
+                return;
+            }
+            list.forEach(ruleText => {
+                const isPair = /(?:->|=>|→)/.test(ruleText);
+                const row = new Adw.ActionRow({
+                    title: ruleText,
+                    subtitle: isPair
+                        ? '定向联动：仅在左侧主应用位于舞台时打开右侧应用自动同台'
+                        : '通用伴随：在任意主应用前打开时自动临时合组同台',
+                });
+                row.set_sensitive(enabled);
+                const rmBtn = new Gtk.Button({
+                    icon_name: 'user-trash-symbolic',
+                    tooltip_text: '删除规则',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat', 'destructive-action'],
+                });
+                rmBtn.connect('clicked', () => {
+                    const cur = settings.get_strv('companion-rules') ?? [];
+                    settings.set_strv('companion-rules', cur.filter(x => x !== ruleText));
+                });
+                row.add_suffix(rmBtn);
+                companionGroup.add(row);
+                companionRows.push(row);
+            });
+        };
+        rebuildCompanionRows();
+        const companionRulesSigId = settings.connect('changed::companion-rules', rebuildCompanionRows);
+        const keepSecSigId = settings.connect('changed::keep-secondary-windows-on-stage', () => {
+            addRuleRow.sensitive = settings.get_boolean('keep-secondary-windows-on-stage');
+            rebuildCompanionRows();
+        });
+        window.connect('close-request', () => {
+            try { settings.disconnect(companionRulesSigId); } catch (_) {}
+            try { settings.disconnect(keepSecSigId); } catch (_) {}
+            return false;
+        });
+
         // ── Excluded Applications ──
         const excludeGroup = new Adw.PreferencesGroup({
             title: '排除应用（始终留在舞台）',

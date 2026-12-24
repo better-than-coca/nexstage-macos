@@ -197,6 +197,18 @@
       <description>Gently place merged windows side-by-side or offset clear of the sidebar when they heavily overlap</description>
     </key>
 
+    <key name="keep-secondary-windows-on-stage" type="b">
+      <default>true</default>
+      <summary>Keep Secondary and Companion Windows on Stage</summary>
+      <description>Keep Quick Look previewers (e.g. Nautilus Sushi), same-process secondary windows, extension preferences, and configured companion apps on stage without pushing the main window to the sidebar</description>
+    </key>
+
+    <key name="companion-rules" type="as">
+      <default><![CDATA[[]]]></default>
+      <summary>Secondary / Linked Companion Window Rules</summary>
+      <description>Rules in the form "childApp" (co-stage with any active app) or "parentApp -> childApp" (co-stage childApp when parentApp is on stage)</description>
+    </key>
+
     <key name="animation-speed" type="i">
       <default>100</default>
       <range min="50" max="200"/>

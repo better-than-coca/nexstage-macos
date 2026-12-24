@@ -32,6 +32,7 @@
   - 修复 GNOME 50 无参 `Meta.Window.unmaximize()` 与 `grabOp & ~1024` 掩码兼容。
 - **顶部控制中心一键总开关（`stage-manager-enabled` / `show-quick-settings-toggle`）**：仿 macOS Control Center 在 GNOME 右上角快捷设置内提供「台前调度」开关（并支持全局快捷键 `keybinding-toggle-stage-manager`）；暂停时自动无神灯平滑放回驻留窗口、收起侧栏并释放边缘触发与 unredirect，重新开启即自动收拢后台窗。
 - **应用排除名单（`excluded-apps`）**：在设置页或侧栏右键菜单一键排除指定应用（按应用 ID / `WM_CLASS`），置顶画中画窗口自动排除，名单内应用永远留在主舞台、不进侧栏。
+- **二级与联动窗口同台（`keep-secondary-windows-on-stage` / `companion-rules`）**：内置放行文件管理器空格预览（GNOME Sushi / `org.gnome.NautilusPreviewer`）不踢走主窗、不进侧栏；同进程二级窗与扩展偏好设置窗自动与当前主窗临时合组同台，并支持自定义 `主应用 -> 联动应用` 定向规则或通用伴随应用。
 - **侧栏卡片右键菜单与合组自动防重叠（`auto-arrange-merged`）**：自适应明暗双色主题、防屏幕边缘溢出、`Esc` 快速关闭，支持一键「加入当前舞台（合组）」「拆散合组」「移至工作区 / 所有工作区」「排除应用」「台前调度设置…」；可选开启合组防重叠，在两扇未最大化合组窗重叠 ≥ 65% 时自动在侧栏右侧温和并排或错位。
 - **完整简体中文化**：设置页 4 个标签页、控制中心开关、右键菜单与新增行为配置全量汉化，所有新增特性均可在设置页独立调整。
 

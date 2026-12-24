@@ -267,9 +267,12 @@ export default class StageArc extends Extension {
         this._silentUnminimize = new Set();     // win → strip Magic Lamp & show cleanly without 3D sidebar flight
         this._qsIndicator = null;
         this._excludedAppsSet = new Set();
+        this._companionRules = { pairs: [], globalChildren: new Set() };
+        this._freshlyCreatedWins = new WeakSet();
         this._stageEnabled = true;
         this._showQuickToggle = true;
         this._autoArrangeMerged = false;
+        this._keepSecondaryOnStage = true;
         this._outgoingAnims = new Map(); // win → { tl, newFrameId, completedId, actor, shadow, shadowVis }
         this._incomingAnims = new Map(); // win → { tl, newFrameId, completedId, actor, shadow, shadowVis }
         this._pendingMinimizeFinalizers = new Map(); // win → { finalize, cancel }
@@ -324,6 +327,8 @@ export default class StageArc extends Extension {
                 !this._isSwitching && !this._externalSwitchGuard &&
                 !Main.overview.visible && !Main.overview.animationInProgress &&
                 focused && this._isStageManageableWindow(focused) && !focused.minimized) {
+                if (this._freshlyCreatedWins.has(focused))
+                    this._maybeCoStageSecondaryWindow(focused);
                 this._clearDesktopRevealState(true);
                 const ws = global.workspace_manager.get_active_workspace();
                 if (ws && focused.get_workspace?.() === ws) {
@@ -380,8 +385,16 @@ export default class StageArc extends Extension {
             }
 
             if (win) {
+                // Evaluate secondary/companion co-staging synchronously at creation time (before focus moves)
+                this._freshlyCreatedWins.add(win);
+                this._maybeCoStageSecondaryWindow(win);
+
                 const onNewWinReady = () => {
                     if (!win.get_compositor_private()) return;
+                    if (this._freshlyCreatedWins.has(win)) {
+                        this._maybeCoStageSecondaryWindow(win);
+                        this._freshlyCreatedWins.delete(win);
+                    }
                     // Phase 2: One-time gentle nudge clear of sidebar for unmaximized normal windows
                     this._maybeNudgeNewWindow(win);
 
@@ -509,6 +522,11 @@ export default class StageArc extends Extension {
                 this._refresh(true);
             } else if (key === 'auto-arrange-merged') {
                 try { this._autoArrangeMerged = this._settings.get_boolean(key); } catch (_) { this._autoArrangeMerged = false; }
+            } else if (key === 'keep-secondary-windows-on-stage') {
+                try { this._keepSecondaryOnStage = this._settings.get_boolean(key); } catch (_) { this._keepSecondaryOnStage = true; }
+                this._refresh(true);
+            } else if (key === 'companion-rules') {
+                this._loadCompanionRules();
             } else if (key === 'desktop-reveal-sidebar-mode') {
                 try { this._desktopRevealSidebarMode = this._settings.get_string(key); } catch (_) { this._desktopRevealSidebarMode = 'keep'; }
                 if (this._isDesktopRevealActive()) {
@@ -746,8 +764,141 @@ export default class StageArc extends Extension {
         try { this._stageEnabled = s.get_boolean('stage-manager-enabled'); } catch (_) { this._stageEnabled = true; }
         try { this._showQuickToggle = s.get_boolean('show-quick-settings-toggle'); } catch (_) { this._showQuickToggle = true; }
         try { this._autoArrangeMerged = s.get_boolean('auto-arrange-merged'); } catch (_) { this._autoArrangeMerged = false; }
+        try { this._keepSecondaryOnStage = s.get_boolean('keep-secondary-windows-on-stage'); } catch (_) { this._keepSecondaryOnStage = true; }
         this._loadExcludedApps();
+        this._loadCompanionRules();
         this._geo        = this._computeGeo();
+    }
+
+    _normalizeAppToken(raw) {
+        const low = String(raw ?? '').trim().toLowerCase();
+        if (!low) return '';
+        return low.endsWith('.desktop') ? low.slice(0, -8) : low;
+    }
+
+    _getWindowIdentifiers(win) {
+        const ids = new Set();
+        if (!win) return ids;
+        const add = (val) => {
+            const low = String(val ?? '').trim().toLowerCase();
+            if (!low) return;
+            ids.add(low);
+            if (low.endsWith('.desktop')) ids.add(low.slice(0, -8));
+        };
+        const app = Shell.WindowTracker.get_default().get_window_app(win);
+        add(app?.get_id?.());
+        add(win.get_wm_class?.());
+        add(win.get_wm_class_instance?.());
+        add(win.get_gtk_application_id?.());
+        return ids;
+    }
+
+    _loadCompanionRules() {
+        const pairs = [];
+        const globalChildren = new Set();
+        try {
+            const list = this._settings?.get_strv('companion-rules') ?? [];
+            list.forEach(entry => {
+                const text = String(entry ?? '').trim();
+                if (!text) return;
+                const arrowMatch = text.match(/^(.*?)\s*(?:->|=>|→)\s*(.+)$/);
+                if (arrowMatch) {
+                    const parent = this._normalizeAppToken(arrowMatch[1]);
+                    const child = this._normalizeAppToken(arrowMatch[2]);
+                    if (parent && child) pairs.push({ parent, child });
+                } else {
+                    const child = this._normalizeAppToken(text);
+                    if (child) globalChildren.add(child);
+                }
+            });
+        } catch (_) {}
+        this._companionRules = { pairs, globalChildren };
+    }
+
+    _maybeCoStageSecondaryWindow(win) {
+        if (!this._stageEnabled || !this._keepSecondaryOnStage || this._activateMode !== 'focus')
+            return false;
+        if (!win || win.minimized || !this._isStageManageableWindow(win))
+            return false;
+
+        const ws = global.workspace_manager.get_active_workspace();
+        if (!ws || (win.get_workspace?.() && win.get_workspace() !== ws))
+            return false;
+
+        const tracker = Shell.WindowTracker.get_default();
+        const newApp = tracker.get_window_app(win);
+        if (!newApp) return false; // Wait for Wayland app_id/wm_class to populate on focus/first-frame
+
+        // Valid app resolved — consume fresh marker so future manual switches behave normally
+        this._freshlyCreatedWins.delete(win);
+
+        const newAppId = newApp.get_id();
+        if (!newAppId) return false;
+
+        const stageWins = ws.list_windows().filter(w =>
+            w !== win && !w.minimized && this._isStageManageableWindow(w)
+        );
+        if (stageWins.length === 0) return false;
+
+        // Already same app or already in the same runtime merge group as an on-stage window
+        const newKey = this._runtimeMergeMap.get(newAppId) ?? newAppId;
+        const alreadyCoStaged = stageWins.some(w => {
+            const wa = tracker.get_window_app(w);
+            if (!wa) return false;
+            const wk = this._runtimeMergeMap.get(wa.get_id()) ?? wa.get_id();
+            return wk === newKey;
+        });
+        if (alreadyCoStaged) return false;
+
+        // Prefer currently focused on-stage window, otherwise topmost on-stage window
+        const focused = global.display.get_focus_window();
+        const primaryStageWin = (focused && stageWins.includes(focused))
+            ? focused
+            : stageWins[stageWins.length - 1];
+        const primaryStageAppId = tracker.get_window_app(primaryStageWin)?.get_id?.() ?? null;
+
+        let targetStageAppId = null;
+
+        // 1. Same-process secondary window (e.g. detached inspector / tool / sub-window with distinct WM_CLASS)
+        const newPid = win.get_pid?.() ?? 0;
+        if (newPid > 0) {
+            const samePidWin = stageWins.find(w => (w.get_pid?.() ?? 0) === newPid);
+            if (samePidWin)
+                targetStageAppId = tracker.get_window_app(samePidWin)?.get_id?.() ?? null;
+        }
+
+        const newIds = this._getWindowIdentifiers(win);
+
+        // 2. Built-in GNOME system secondary windows (e.g. Extension Preferences opened from Extension Manager or sidebar)
+        if (!targetStageAppId && primaryStageAppId) {
+            if (newIds.has('org.gnome.shell.extensions') || newIds.has('org.gnome.extensions'))
+                targetStageAppId = primaryStageAppId;
+        }
+
+        // 3. User-configured companion rules: "parent -> child" (targeted) or "child" (global companion)
+        if (!targetStageAppId && this._companionRules) {
+            for (const rule of this._companionRules.pairs) {
+                if (!newIds.has(rule.child)) continue;
+                const matchedParent = stageWins.find(w => this._getWindowIdentifiers(w).has(rule.parent));
+                if (matchedParent) {
+                    targetStageAppId = tracker.get_window_app(matchedParent)?.get_id?.() ?? null;
+                    if (targetStageAppId) break;
+                }
+            }
+            if (!targetStageAppId && primaryStageAppId) {
+                for (const id of newIds) {
+                    if (this._companionRules.globalChildren.has(id)) {
+                        targetStageAppId = primaryStageAppId;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!targetStageAppId || targetStageAppId === newAppId) return false;
+
+        this._mergeApps(newAppId, targetStageAppId);
+        return true;
     }
 
     _loadExcludedApps() {
@@ -1630,6 +1781,9 @@ export default class StageArc extends Extension {
         const appId   = (Shell.WindowTracker.get_default().get_window_app(win)?.get_id?.() ?? '').toLowerCase();
         const combined = `${wmClass} ${wmInst} ${gtkApp} ${appId}`;
         if (/(xdg-desktop-portal|impl\.portal|polkit|gcr-prompter|ssh-askpass|pinentry|zenity|kdialog)/.test(combined))
+            return true;
+        // Quick Look / ephemeral preview overlays (e.g. Nautilus spacebar preview via GNOME Sushi)
+        if (this._keepSecondaryOnStage && /(nautiluspreviewer|org\.gnome\.sushi|\bsushi\b|gloobus-preview)/.test(combined))
             return true;
         return false;
     }
